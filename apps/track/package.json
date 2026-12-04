@@ -1,0 +1,26 @@
+{
+  "name": "@signal/track",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@signal/db": "0.1.0",
+    "@signal/engagement": "0.1.0",
+    "drizzle-orm": "0.45.4",
+    "maxmind": "4.3.29",
+    "postgres": "3.4.10",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7",
+    "@electric-sql/pglite": "0.3.16"
+  }
+}

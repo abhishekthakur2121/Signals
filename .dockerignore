@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+**/dist
+.pgdata
+.env
+.env.*
+!.env.example
+design
+.claude
+**/*.log

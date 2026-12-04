@@ -1,0 +1,27 @@
+{
+  "name": "@signal/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@signal/db": "0.1.0",
+    "@signal/engagement": "0.1.0",
+    "bullmq": "5.81.6",
+    "drizzle-orm": "0.45.4",
+    "ioredis": "5.11.1",
+    "postgres": "3.4.10",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.16",
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

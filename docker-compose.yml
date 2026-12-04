@@ -1,0 +1,81 @@
+# Local/staging stack. Secrets come from .env (copy .env.example); nothing secret is hard-coded here.
+# Postgres and Redis are bound to 127.0.0.1 only.
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: signal
+      POSTGRES_USER: signal_owner
+      POSTGRES_PASSWORD: ${OWNER_DB_PASSWORD:?set OWNER_DB_PASSWORD in .env}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signal_owner -d signal"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-bookworm
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  migrate:
+    build: { context: ., target: migrate }
+    environment:
+      DATABASE_OWNER_URL: postgres://signal_owner:${OWNER_DB_PASSWORD}@postgres:5432/signal
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+
+  web:
+    build: { context: ., target: web }
+    environment:
+      DATABASE_URL: postgres://signal_app:${APP_DB_PASSWORD}@postgres:5432/signal
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      TRACK_ORIGIN: ${TRACK_ORIGIN:-http://localhost:3100}
+      TRACKING_SECRET: ${TRACKING_SECRET:?set TRACKING_SECRET in .env}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+    ports: ["3000:3000"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    read_only: true
+    tmpfs: [/tmp, /app/apps/web/.next/cache]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  track:
+    build: { context: ., target: track }
+    environment:
+      DATABASE_URL: postgres://signal_app:${APP_DB_PASSWORD}@postgres:5432/signal
+      TRACKING_SECRET: ${TRACKING_SECRET}
+      ASN_MMDB_PATH: ${ASN_MMDB_PATH:-}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+    ports: ["3100:3100"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    read_only: true
+    tmpfs: [/tmp, /home/node]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  worker:
+    build: { context: ., target: worker }
+    environment:
+      DATABASE_URL: postgres://signal_app:${APP_DB_PASSWORD}@postgres:5432/signal
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp, /home/node]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  pgdata:
+  redisdata:

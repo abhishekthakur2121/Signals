@@ -1,0 +1,25 @@
+{
+  "name": "signal-platform",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Multi-business email outreach, engagement intelligence and automation platform (Gempro / AiVACO group).",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @signal/web",
+    "dev:track": "npm run dev -w @signal/track",
+    "dev:worker": "npm run dev -w @signal/worker",
+    "db:local": "npm run local -w @signal/db",
+    "db:migrate": "npm run migrate -w @signal/db",
+    "db:seed": "npm run seed -w @signal/db",
+    "build": "npm run build -w @signal/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:reclassify": "npm run reclassify -w @signal/db"
+  }
+}

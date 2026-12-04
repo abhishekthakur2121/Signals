@@ -1,0 +1,32 @@
+{
+  "name": "@signal/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts"
+  },
+  "scripts": {
+    "migrate": "tsx src/cli/migrate.ts",
+    "seed": "tsx src/cli/seed.ts",
+    "local": "tsx src/cli/local.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "reclassify": "tsx src/cli/reclassify.ts"
+  },
+  "dependencies": {
+    "@signal/engagement": "0.1.0",
+    "drizzle-orm": "0.45.4",
+    "postgres": "3.4.10"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.16",
+    "@electric-sql/pglite-socket": "0.0.22",
+    "@node-rs/argon2": "2.2.2",
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}
