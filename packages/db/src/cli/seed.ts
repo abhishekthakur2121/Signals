@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hash } from '@node-rs/argon2';
 import { drizzle } from 'drizzle-orm/postgres-js';
+import { acceptDates } from '../client';
 import postgres from 'postgres';
 import { postgresRunner } from '../runners';
 import * as schema from '../schema';
@@ -20,6 +21,7 @@ try {
   } else {
     const password = process.env.SEED_PASSWORD || randomBytes(12).toString('base64url');
     const db = drizzle(client, { schema }) as unknown as Db;
+    acceptDates(client);
     const r = await seed(run, db, { passwordHash: await hash(password, ARGON2_OPTS) });
     console.log(`seeded. Sign in as ${r.adminEmail} (group admin) or ${r.businessUserEmail} (AiVACO + Gempro).`);
     if (!process.env.SEED_PASSWORD) console.log(`generated password (shown once): ${password}`);
