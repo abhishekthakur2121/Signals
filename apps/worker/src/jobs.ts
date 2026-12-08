@@ -1,4 +1,4 @@
-import { classifyStoredEvent, rebuildCampaignRollups, rowsOf, withTenant, type Db, type TenantContext } from '@signal/db';
+import { cancelEnrollmentsForContact, classifyStoredEvent, leadSignalFromEvent, rebuildCampaignRollups, rowsOf, withTenant, type CrmEnv, type Db, type TenantContext } from '@signal/db';
 import { CURRENT_RULESET } from '@signal/engagement';
 import { sql } from 'drizzle-orm';
 
@@ -60,10 +60,17 @@ export async function relayOutbox(db: Db, enqueue: Enqueue, batch = 200): Promis
   return total;
 }
 
-/** Classify one stored event; returns the follow-up rollup job (debounced per campaign). */
-export async function runClassify(db: Db, orgId: string, payload: Record<string, unknown>): Promise<QueuedJob | null> {
+/**
+ * Classify one stored event and feed the result to the lead CRM (genuine engagement scores,
+ * bot clicks never do). Returns the follow-up rollup job (debounced per campaign).
+ */
+export async function runClassify(db: Db, orgId: string, payload: Record<string, unknown>, crm?: CrmEnv): Promise<QueuedJob | null> {
   const eventId = uuidField(payload, 'eventId');
-  const r = await withTenant(db, system(orgId), (tx) => classifyStoredEvent(tx, eventId));
+  const r = await withTenant(db, system(orgId), async (tx) => {
+    const c = await classifyStoredEvent(tx, eventId);
+    if (c && crm) await leadSignalFromEvent(tx, eventId, c.classification, crm);
+    return c;
+  });
   if (!r?.campaignId) return null;
   return rollupJob(orgId, r.campaignId);
 }
@@ -83,18 +90,25 @@ export async function runRollup(db: Db, orgId: string, payload: Record<string, u
  */
 export async function runUnsubscribed(db: Db, orgId: string, payload: Record<string, unknown>): Promise<number> {
   const contactId = uuidField(payload, 'contactId');
-  return withTenant(db, system(orgId), async (tx) =>
-    rowsOf(await tx.execute(sql`
+  return withTenant(db, system(orgId), async (tx) => {
+    await cancelEnrollmentsForContact(tx, orgId, contactId, 'unsubscribed');
+    await tx.execute(sql`
+      INSERT INTO lead_activities (organization_id, lead_id, kind, dedupe_key)
+      SELECT ${orgId}, l.id, 'unsubscribed', ${`unsub:${contactId}`} FROM leads l
+      WHERE l.organization_id = ${orgId} AND l.contact_id = ${contactId}
+      ON CONFLICT (organization_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`);
+    return rowsOf(await tx.execute(sql`
       UPDATE messages SET status = 'blocked', blocked_reason = 'unsubscribed'
       WHERE organization_id = ${orgId} AND contact_id = ${contactId} AND status = 'queued'
-      RETURNING id`)).length);
+      RETURNING id`)).length;
+  });
 }
 
 /**
  * Safety net: classify events whose outbox job was lost or failed permanently. Classification is
  * idempotent, so overlapping with the normal path is harmless. Returns the campaigns touched.
  */
-export async function sweepUnclassified(db: Db, olderThanMs = 120_000, limit = 500): Promise<QueuedJob[]> {
+export async function sweepUnclassified(db: Db, olderThanMs = 120_000, limit = 500, crm?: CrmEnv): Promise<QueuedJob[]> {
   const follow = new Map<string, QueuedJob>();
   const cutoff = new Date(Date.now() - olderThanMs);
   for (const orgId of await listOrgIds(db)) {
@@ -107,7 +121,7 @@ export async function sweepUnclassified(db: Db, olderThanMs = 120_000, limit = 5
                           WHERE c.event_id = e.id AND c.ruleset_version = ${CURRENT_RULESET.version})
         ORDER BY e.occurred_at LIMIT ${limit}`)).map((r) => r.id));
     for (const id of ids) {
-      const job = await runClassify(db, orgId, { eventId: id });
+      const job = await runClassify(db, orgId, { eventId: id }, crm);
       if (job) follow.set(job.jobId, job);
     }
   }
@@ -128,4 +142,45 @@ export async function ensurePartitions(db: Db, now = new Date()): Promise<void> 
 export async function scrubNetworkData(db: Db): Promise<number> {
   return withTenant(db, { userId: null, groupId: null, orgIds: [] }, async (tx) =>
     rowsOf<{ n: number }>(await tx.execute(sql`SELECT scrub_expired_network_data() AS n`))[0]?.n ?? 0);
+}
+
+export type Handler = (job: QueuedJob) => Promise<QueuedJob[] | void>;
+
+/**
+ * Outbox processing without Redis (test / single-server mode). A row is only marked relayed once
+ * its job has succeeded, so nothing is lost if the process stops; every job is idempotent, so a
+ * job that ran but was not marked simply runs again. Run ONE worker in this mode.
+ * Click classification waits CLICK_CLASSIFY_DELAY_MS so the browser check arrives first.
+ * Rollups are debounced: collected during the pass and run once per campaign at the end.
+ */
+export async function processOutboxInline(db: Db, handle: Handler, batch = 100): Promise<number> {
+  let total = 0;
+  const rollups = new Map<string, QueuedJob>();
+  for (const orgId of await listOrgIds(db)) {
+    const rows = await withTenant(db, system(orgId), async (tx) =>
+      rowsOf<{ id: string; topic: Topic; payload: Record<string, unknown> }>(await tx.execute(sql`
+        SELECT id::text, topic, payload FROM outbox
+        WHERE organization_id = ${orgId} AND relayed_at IS NULL
+          AND NOT (topic = 'event.classify' AND payload->>'kind' = 'click'
+                   AND created_at > now() - make_interval(secs => ${CLICK_CLASSIFY_DELAY_MS / 1000}))
+        ORDER BY id LIMIT ${batch}`)));
+    for (const r of rows) {
+      let error: string | null = null;
+      try {
+        const next = await handle({ topic: r.topic, orgId, payload: r.payload, jobId: `outbox-${r.id}` });
+        for (const j of next ?? []) rollups.set(j.jobId, j);
+      } catch (e) {
+        error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+      }
+      await withTenant(db, system(orgId), (tx) => tx.execute(error === null
+        ? sql`UPDATE outbox SET relayed_at = now() WHERE id = ${r.id}::bigint`
+        // Give up after 5 attempts (the sweeper still classifies any event left behind).
+        : sql`UPDATE outbox SET attempts = attempts + 1, last_error = ${error},
+                relayed_at = CASE WHEN attempts + 1 >= 5 THEN now() ELSE NULL END
+              WHERE id = ${r.id}::bigint`));
+      total++;
+    }
+  }
+  for (const j of rollups.values()) await handle(j);
+  return total;
 }

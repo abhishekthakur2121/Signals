@@ -9,11 +9,22 @@ It is a modular monolith built as an npm workspace:
 | `packages/db` | Postgres schema, SQL migrations (including RLS), the tenant helper (`withTenant`), the pre-send eligibility check, rollups and seed data |
 | `packages/engagement` | Engagement classifier (versioned rules, a score, a confidence and reasons) and signed tracking tokens |
 | `apps/web` | Next.js 15 app: login, group and business overviews, campaign reports, the event inspector and CSV export |
-| `apps/track` | Tracking edge: click redirects, the open pixel and unsubscribe (including RFC 8058 one-click) |
-| `apps/worker` | BullMQ worker: outbox relay, classification, debounced rollups, a sweeper and partition maintenance |
+| `apps/track` | Tracking edge: click redirects, the open pixel, the hidden bot-trap link, unsubscribe (including RFC 8058 one-click) and website enquiry forms |
+| `apps/worker` | Worker: sending (test mode or SMTP), lead scoring and owner alerts, workflows and follow-ups, IMAP replies, outbox relay, classification, rollups and partition maintenance. Uses BullMQ when `REDIS_URL` is set, otherwise runs in-process |
 | `design/prototype` | The original Claude Design prototype the UI is built from |
 
-## Running locally without Docker
+## Quick start: test everything locally (free)
+
+```powershell
+npm install
+npm run stack
+```
+
+This one command starts a private PostgreSQL 17, the web app (http://localhost:3000), the tracking service (http://localhost:3100) and the worker. It also loads demo data the first time. Redis and Docker are not needed. Email runs in **test mode** by default: nothing is sent, and every email appears on the app's **Test inbox** page.
+
+See [docs/testing-guide.md](docs/testing-guide.md) for the full walkthrough. It covers campaigns, genuine clicks and the hidden bot-trap link, leads assigned to owners, the prebuilt workflows, website forms, and switching to real sending on free tiers (Brevo or Gmail) with an allowlist.
+
+## Running locally without Docker (UI only, PGlite)
 
 You need Node 22 or later.
 
@@ -165,14 +176,17 @@ A tracked link goes to a small landing page first. A person's browser runs a tin
 - Rollups.
 - Outbox, worker jobs and partition maintenance.
 
+- **Sending.** Safe test mode (capture) or SMTP (Brevo, Gmail, Microsoft 365, SES), with an allowlist. Pre-send check, per-mailbox daily limits and spacing, retries, hard-bounce suppression, List-Unsubscribe.
+- **CRM.** Lead scoring from genuine engagement only, round-robin owners, owner alert emails, lead pages with timeline and notes.
+- **Hidden bot-trap link** in every email.
+- **Nine prebuilt workflows**, including follow-ups for not opened, opened with no click, and clicked with no reply.
+- **Inbound.** Website forms with honeypot field and rate limits; IMAP reply and bounce reading.
+- **Screens.** Contacts (add, CSV import), templates editor, campaign creation, pause, resume and cancel, mailboxes, workflows, test inbox.
+- **`npm run stack`.** One-command local stack.
+
 **Not built yet** (the UI marks these as "Not built yet")
-- **Sending:** there is no message dispatch and no provider adapters (Google Workspace, Microsoft 365, SMTP or ESP). The worker sends no email.
-- Contacts management and import.
-- Templates editor.
-- Workflow builder (React Flow).
-- Campaign creation.
-- Domains and deliverability settings screens.
-- Reply and bounce ingestion from providers.
+- Visual workflow builder (the nine prebuilt workflows have on/off switches and settings).
+- Provider APIs for Google Workspace and Microsoft 365 (they work today over SMTP).
 - PDF reports.
 - Audit log UI.
 - User management.
