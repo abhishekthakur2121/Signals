@@ -71,11 +71,11 @@ export default async function LeadsPage({ params, searchParams }: {
         <Link className={`chip ${!sp.source ? 'on' : ''}`} href={qs({ source: undefined })}>All sources</Link>
         <Link className={`chip ${sp.source === 'outbound' ? 'on' : ''}`} href={qs({ source: 'outbound' })}>Outbound</Link>
         <Link className={`chip ${sp.source === 'inbound' ? 'on' : ''}`} href={qs({ source: 'inbound' })}>Inbound</Link>
-        <form method="get" style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+        <form method="get" className="list-search">
           <input type="hidden" name="status" value={status} />
           {sp.owner && <input type="hidden" name="owner" value={sp.owner} />}
           {sp.source && <input type="hidden" name="source" value={sp.source} />}
-          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Name, email or company" aria-label="Search leads" style={{ width: 220 }} />
+          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Name, email or company" aria-label="Search leads" />
           <button className="btn" type="submit"><Icon n="search" s={14} />Search</button>
         </form>
       </div>

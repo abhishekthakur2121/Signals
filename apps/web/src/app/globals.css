@@ -205,3 +205,54 @@ textarea.input.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monos
 .pre{white-space:pre-wrap;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:12px;margin:0;max-height:420px;overflow:auto;overflow-wrap:anywhere}
 .steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--text2)}
 .steps b{color:var(--text)}
+
+/* ── responsive shell and polish ── */
+.top-r{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
+.biz-switch{min-width:196px;max-width:280px}
+.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.show-sm{display:none!important;position:relative}
+.nav-count{margin-left:auto;font-size:11px;color:var(--crit);font-weight:600}
+.nav-dot{width:7px;height:7px;border-radius:4px;background:var(--crit);margin-left:auto;flex:none}
+.side.collapsed .nav-i{position:relative}
+.side.collapsed .nav-dot{position:absolute;top:7px;right:9px;margin:0}
+.nav-dot.on-btn{position:absolute;top:6px;right:6px;margin:0;box-shadow:0 0 0 2px var(--panel)}
+.mnav-scrim{position:fixed;inset:0;background:rgba(10,11,13,.38);z-index:80;animation:fade .16s ease}
+.mnav{position:absolute;top:0;left:0;bottom:0;width:min(300px,86vw);background:var(--panel);border-right:1px solid var(--line2);box-shadow:var(--shadow);display:flex;flex-direction:column;animation:slideL .18s ease}
+.mnav nav{padding:8px;display:flex;flex-direction:column;gap:1px;overflow:auto;flex:1}
+.mnav .nav-i{height:40px}
+@keyframes slideL{from{transform:translateX(-24px);opacity:0}}
+/* Card headers: the title keeps a readable width and the controls wrap below it when space runs out. */
+.card-h{flex-wrap:wrap;row-gap:8px}
+.card-h>div:first-child{flex:1 1 200px}
+.card-h>div:last-child{flex-wrap:wrap;justify-content:flex-end}
+.side .nav-i span{overflow:hidden;text-overflow:ellipsis}
+@media (max-width:1180px){.biz-switch{min-width:0}}
+@media (max-width:760px){
+  .show-sm{display:inline-flex!important}
+  .top{padding:0 8px;gap:4px}
+  .top-r{gap:2px}
+  .biz-switch{flex:1 1 auto;max-width:none}
+  .ph h1{font-size:18px}
+  .card-h>div:last-child{margin-left:0!important;justify-content:flex-start}
+  .menu{max-width:calc(100vw - 16px)}
+}
+/* Touch screens: larger targets, and 16px inputs so phones do not zoom in on focus. */
+@media (pointer:coarse){
+  .btn{height:36px}.btn.icon{width:36px}
+  .nav-i{height:40px}
+  .chip{height:32px}
+  .seg button{height:30px}
+  .input{height:40px;font-size:16px}
+  textarea.input{font-size:16px}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* list search (contacts, leads, campaigns) */
+.list-search{margin-left:auto;display:flex;gap:6px;min-width:0}
+.list-search .input{width:220px}
+@media (max-width:760px){.list-search{margin-left:0;flex:1 1 100%}.list-search .input{flex:1;width:auto}}
+/* alert lists (deliverability) */
+.alert-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px var(--pad);border-bottom:1px solid var(--line)}
+.alert-row:last-child{border-bottom:0}
+.alert-act{font-size:12px;margin-top:4px;color:var(--text2);overflow-wrap:anywhere}
+.alert-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+@media (max-width:760px){.alert-row{grid-template-columns:auto minmax(0,1fr)}.alert-side{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:center}}

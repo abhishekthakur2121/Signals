@@ -27,6 +27,12 @@ export function Seg<T extends string>({ value, options, onChange }: { value: T; 
 
 export interface Series { name: string; data: number[]; color: string; muted?: boolean; area?: boolean }
 
+/** Show every n-th x-axis label so labels never overlap (about 56px each). */
+function labelStep(count: number, width: number): number {
+  const fit = Math.max(2, Math.floor(width / 56));
+  return Math.max(1, Math.ceil(count / fit));
+}
+
 export function LineChart({ labels, series, h = 220, unit = '%', max, tipPrefix = 'Week of ' }: { labels: string[]; series: Series[]; h?: number; unit?: string; max?: number; tipPrefix?: string }) {
   const [ref, W] = useWidth();
   const [hov, setHov] = useState<number | null>(null);
@@ -51,7 +57,7 @@ export function LineChart({ labels, series, h = 220, unit = '%', max, tipPrefix 
             <text x={L - 8} y={y(t) + 4} textAnchor="end" fontSize="10.5" fill="var(--text3)" className="num">{Math.round(t)}{unit}</text>
           </g>
         ))}
-        {labels.map((l, i) => (i % 2 === 0 || labels.length < 8) && (
+        {labels.map((l, i) => i % labelStep(labels.length, iw) === 0 && (
           <text key={l} x={x(i)} y={h - 8} textAnchor="middle" fontSize="10.5" fill="var(--text3)">{l}</text>
         ))}
         {series.map((s) => (

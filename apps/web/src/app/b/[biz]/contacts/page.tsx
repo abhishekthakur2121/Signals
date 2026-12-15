@@ -95,10 +95,10 @@ export default async function ContactsPage({ params, searchParams }: { params: P
             {t.label}<span className="n">{fmtTab(t.key === 'all' ? all : counts[t.key])}</span>
           </Link>
         ))}
-        <form method="get" style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+        <form method="get" className="list-search">
           <input type="hidden" name="status" value={status} />
           {tag && <input type="hidden" name="tag" value={tag} />}
-          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Name, email or company" aria-label="Search contacts" style={{ width: 220 }} />
+          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Name, email or company" aria-label="Search contacts" />
           <button className="btn" type="submit"><Icon n="search" s={14} />Search</button>
         </form>
       </div>
