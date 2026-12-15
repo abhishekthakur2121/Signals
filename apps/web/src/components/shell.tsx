@@ -29,36 +29,100 @@ function usePop(): [boolean, (v: boolean) => void, React.RefObject<HTMLDivElemen
   return [o, setO, ref];
 }
 
-export function Sidebar({ alertCount }: { alertCount: number }) {
+function Brand({ compact }: { compact?: boolean }) {
+  return (
+    <>
+      <div className="logo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M2 12h4l3-7 6 14 3-7h4" /></svg></div>
+      {!compact && <div style={{ lineHeight: 1.15, minWidth: 0 }}><div style={{ fontWeight: 600 }}>Signal</div><div className="faint" style={{ fontSize: 11 }}>Gempro / AiVACO group</div></div>}
+    </>
+  );
+}
+
+/** The section list, shared by the desktop sidebar and the phone drawer. */
+function NavList({ collapsed = false, alertCount, onNavigate }: { collapsed?: boolean; alertCount: number; onNavigate?: () => void }) {
   const { biz, section } = useSection();
-  const [collapsed, setCollapsed] = useState(false);
   const [soonOpen, setSoonOpen] = useState(false);
   const built = NAV.filter((n) => n.built);
   const soon = NAV.filter((n) => !n.built);
   const showSoon = soonOpen || soon.some((n) => n.key === section);
   const item = (n: (typeof NAV)[number]) => (
-    <Link key={n.key} href={`/b/${biz}/${n.key}`} className={`nav-i${section === n.key ? ' on' : ''}${n.built ? '' : ' soon'}`} title={collapsed ? n.label : undefined} aria-current={section === n.key ? 'page' : undefined}>
+    <Link key={n.key} href={`/b/${biz}/${n.key}`} onClick={onNavigate} className={`nav-i${section === n.key ? ' on' : ''}${n.built ? '' : ' soon'}`} title={collapsed ? n.label : undefined} aria-current={section === n.key ? 'page' : undefined}>
       <Icon n={n.icon} />{!collapsed && <span>{n.label}</span>}
-      {!collapsed && n.key === 'deliverability' && alertCount > 0 && <span className="num" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--crit)', fontWeight: 600 }}>{alertCount}</span>}
+      {n.key === 'deliverability' && alertCount > 0 && (collapsed
+        ? <span className="nav-dot" aria-label={`${alertCount} alerts`} />
+        : <span className="nav-count num" aria-label={`${alertCount} alerts`}>{alertCount}</span>)}
     </Link>
   );
   return (
+    <nav aria-label="Main">
+      {built.map(item)}
+      <div className="nav-sep" />
+      <button type="button" className="nav-i nav-group" onClick={() => setSoonOpen(!soonOpen)} aria-expanded={showSoon} title={collapsed ? 'Coming soon' : undefined}>
+        <Icon n={showSoon ? 'chev' : 'chevR'} s={14} />{!collapsed && <span>Coming soon</span>}
+        {!collapsed && <span className="faint num" style={{ marginLeft: 'auto', fontSize: 11 }}>{soon.length}</span>}
+      </button>
+      {showSoon && soon.map(item)}
+    </nav>
+  );
+}
+
+const SIDE_KEY = 'sig.side';
+
+export function Sidebar({ alertCount }: { alertCount: number }) {
+  const [collapsed, setCollapsed] = useState(false);
+  // Remember the choice between visits (read after mount, so server and client render the same).
+  useEffect(() => { try { setCollapsed(localStorage.getItem(SIDE_KEY) === 'collapsed'); } catch { /* storage unavailable */ } }, []);
+  const toggle = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    try { localStorage.setItem(SIDE_KEY, next ? 'collapsed' : 'open'); } catch { /* storage unavailable */ }
+  };
+  return (
     <aside className={`side${collapsed ? ' collapsed' : ''}`}>
-      <div className="side-head">
-        <div className="logo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M2 12h4l3-7 6 14 3-7h4" /></svg></div>
-        {!collapsed && <div style={{ lineHeight: 1.15 }}><div style={{ fontWeight: 600 }}>Signal</div><div className="faint" style={{ fontSize: 11 }}>Gempro / AiVACO group</div></div>}
-      </div>
-      <nav aria-label="Main">
-        {built.map(item)}
-        <div className="nav-sep" />
-        <button type="button" className="nav-i nav-group" onClick={() => setSoonOpen(!soonOpen)} aria-expanded={showSoon}>
-          <Icon n={showSoon ? 'chev' : 'chevR'} s={14} />{!collapsed && <span>Coming soon</span>}
-          {!collapsed && <span className="faint num" style={{ marginLeft: 'auto', fontSize: 11 }}>{soon.length}</span>}
+      <div className="side-head"><Brand compact={collapsed} /></div>
+      <NavList collapsed={collapsed} alertCount={alertCount} />
+      <div className="side-foot">
+        <button type="button" className="nav-i" onClick={toggle} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : undefined}>
+          <Icon n="panel" />{!collapsed && <span>Collapse</span>}
         </button>
-        {showSoon && soon.map(item)}
-      </nav>
-      <div className="side-foot"><button type="button" className="nav-i" onClick={() => setCollapsed(!collapsed)}><Icon n="panel" />{!collapsed && <span>Collapse</span>}</button></div>
+      </div>
     </aside>
+  );
+}
+
+/** Phones and narrow windows: the sidebar is hidden, so the menu button opens it as a drawer. */
+function MobileNav({ alertCount }: { alertCount: number }) {
+  const [open, setOpen] = useState(false);
+  const path = usePathname();
+  const closeBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => { setOpen(false); }, [path]);
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', k);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closeBtn.current?.focus();
+    return () => { document.removeEventListener('keydown', k); document.body.style.overflow = prev; };
+  }, [open]);
+  return (
+    <>
+      <button type="button" className="btn icon ghost show-sm" onClick={() => setOpen(true)} aria-label="Open menu" aria-expanded={open}>
+        <Icon n="menu" />
+        {alertCount > 0 && <span className="nav-dot on-btn" />}
+      </button>
+      {open && (
+        <div className="mnav-scrim" onMouseDown={() => setOpen(false)}>
+          <aside className="mnav" role="dialog" aria-modal="true" aria-label="Menu" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="side-head">
+              <Brand />
+              <button ref={closeBtn} type="button" className="btn icon ghost" style={{ marginLeft: 'auto' }} onClick={() => setOpen(false)} aria-label="Close menu"><Icon n="x" /></button>
+            </div>
+            <NavList alertCount={alertCount} onNavigate={() => setOpen(false)} />
+          </aside>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -70,9 +134,9 @@ function BizSwitcher({ businesses, canGroup }: { businesses: ShellBusiness[]; ca
   const grid = <span style={{ display: 'inline-grid', gridTemplateColumns: 'repeat(3,4px)', gap: 1 }}>{businesses.map((b) => <span key={b.id} style={{ width: 4, height: 4, borderRadius: 1, background: b.color }} />)}</span>;
   return (
     <div ref={ref} style={{ position: 'relative' }}>
-      <button type="button" className="btn" onClick={() => setO(!o)} style={{ minWidth: 196 }} aria-haspopup="menu" aria-expanded={o}>
+      <button type="button" className="btn biz-switch" onClick={() => setO(!o)} aria-haspopup="menu" aria-expanded={o}>
         {cur ? <BizDot color={cur.color} /> : grid}
-        <span>{cur ? cur.name : 'All businesses (Group)'}</span>
+        <span className="ell">{cur ? cur.name : 'All businesses (Group)'}</span>
         <Icon n="chev" s={14} style={{ marginLeft: 'auto', opacity: 0.6 }} />
       </button>
       {o && (
@@ -105,7 +169,7 @@ function Bell({ alerts }: { alerts: ShellAlert[] }) {
         {alerts.length > 0 && <span style={{ position: 'absolute', top: 5, right: 6, width: 7, height: 7, borderRadius: 4, background: 'var(--crit)', boxShadow: '0 0 0 2px var(--panel)' }} />}
       </button>
       {o && (
-        <div className="menu" style={{ left: 'auto', right: 0, width: 360, padding: 0 }}>
+        <div className="menu" style={{ left: 'auto', right: 0, width: 'min(360px, calc(100vw - 24px))', padding: 0 }}>
           <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--line)', display: 'flex' }}><b>Deliverability alerts</b><span className="faint" style={{ marginLeft: 'auto' }}>{alerts.length} active</span></div>
           {alerts.length === 0 && <div className="faint" style={{ padding: 12 }}>No active alerts.</div>}
           {alerts.slice(0, 4).map((a, i) => (
@@ -148,6 +212,7 @@ function UserMenu({ name, email, roleLabel }: { name: string; email: string; rol
         <div className="menu" style={{ left: 'auto', right: 0 }}>
           <div style={{ padding: '6px 8px 8px' }}><div style={{ fontWeight: 600 }}>{name}</div><div className="faint" style={{ fontSize: 11.5 }}>{email}</div><div className="tag" style={{ marginTop: 6 }}>{roleLabel}</div></div>
           <div className="nav-sep" />
+          <Link className="menu-i" href="/account/security" onClick={() => setO(false)}><Icon n="shield" s={14} />Two-factor login</Link>
           <form action={logout}><button type="submit" className="menu-i"><Icon n="logout" s={14} />Sign out</button></form>
         </div>
       )}
@@ -158,14 +223,15 @@ function UserMenu({ name, email, roleLabel }: { name: string; email: string; rol
 export function Topbar(p: { businesses: ShellBusiness[]; canGroup: boolean; alerts: ShellAlert[]; user: { name: string; email: string; roleLabel: string }; context: { name: string; color: string } | null; rangeLabel: string; campaigns: SearchCampaign[] }) {
   return (
     <header className="top">
+      <MobileNav alertCount={p.alerts.filter((a) => a.severity !== 'info').length} />
       <BizSwitcher businesses={p.businesses} canGroup={p.canGroup} />
       <QuickSearch businesses={p.businesses.filter((b) => b.allowed)} campaigns={p.campaigns} canGroup={p.canGroup} />
-      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div className="top-r">
         <div className="ctx hide-sm" title="All actions on this screen apply to this context">
           {p.context ? <><BizDot color={p.context.color} />Acting as <b style={{ fontWeight: 600 }}>{p.context.name}</b></>
             : <><Icon n="eye" s={13} />Group view<span className="hide-md">&nbsp;· read-only, consolidated</span></>}
         </div>
-        <span className="btn hide-sm" aria-label="Date range"><Icon n="cal" s={14} />{p.rangeLabel}</span>
+        <span className="btn hide-md" aria-label="Date range"><Icon n="cal" s={14} />{p.rangeLabel}</span>
         <Bell alerts={p.alerts} />
         <ThemeToggle />
         <UserMenu {...p.user} />

@@ -9,11 +9,22 @@ It is a modular monolith built as an npm workspace:
 | `packages/db` | Postgres schema, SQL migrations (including RLS), the tenant helper (`withTenant`), the pre-send eligibility check, rollups and seed data |
 | `packages/engagement` | Engagement classifier (versioned rules, a score, a confidence and reasons) and signed tracking tokens |
 | `apps/web` | Next.js 15 app: login, group and business overviews, campaign reports, the event inspector and CSV export |
-| `apps/track` | Tracking edge: click redirects, the open pixel and unsubscribe (including RFC 8058 one-click) |
-| `apps/worker` | BullMQ worker: outbox relay, classification, debounced rollups, a sweeper and partition maintenance |
+| `apps/track` | Tracking edge: click redirects, the open pixel, the hidden bot-trap link, unsubscribe (including RFC 8058 one-click) and website enquiry forms |
+| `apps/worker` | Worker: sending (test mode or SMTP), lead scoring and owner alerts, workflows and follow-ups, IMAP replies, outbox relay, classification, rollups and partition maintenance. Uses BullMQ when `REDIS_URL` is set, otherwise runs in-process |
 | `design/prototype` | The original Claude Design prototype the UI is built from |
 
-## Running locally without Docker
+## Quick start: test everything locally (free)
+
+```powershell
+npm install
+npm run stack
+```
+
+This one command starts a private PostgreSQL 17, the web app (http://localhost:3000), the tracking service (http://localhost:3100) and the worker. It also loads demo data the first time. Redis and Docker are not needed. Email runs in **test mode** by default: nothing is sent, and every email appears on the app's **Test inbox** page.
+
+See [docs/testing-guide.md](docs/testing-guide.md) for the full walkthrough. It covers campaigns, genuine clicks and the hidden bot-trap link, leads assigned to owners, the prebuilt workflows, website forms, and switching to real sending on free tiers (Brevo or Gmail) with an allowlist.
+
+## Running locally without Docker (UI only, PGlite)
 
 You need Node 22 or later.
 
@@ -79,6 +90,10 @@ The database tests run against an in-memory Postgres (PGlite) with the real migr
 - The tracking edge (tampered tokens, open-redirect attempts, cross-tenant tokens, unsubscribe).
 - Worker jobs (outbox relay and rollback, sweeper, partitions).
 
+## Performance
+
+The lists use keyset pagination, 50 rows to a page, with cheap totals. CSV imports are streamed and saved in batches, for files of any size. The dashboard and campaign reports are cached briefly per business. The worker sends from several mailboxes in parallel, and each mailbox stays serial and spaced. `npm run loadtest` measures dispatch and tracking against a running `npm run stack`. See [docs/performance.md](docs/performance.md) for the settings (`SEND_BATCH`, `SEND_CONCURRENCY`, `DB_POOL_MAX`, `REPORT_CACHE_SECONDS`) and how to read the results.
+
 ## UK GDPR
 
 See [docs/uk-gdpr-compliance.md](docs/uk-gdpr-compliance.md): what the platform enforces, what needs legal sign-off, and what each business must do. Access, objection and erasure requests are handled on the **Privacy requests** page.
@@ -109,6 +124,10 @@ The app role can set its own tenant settings. RLS therefore protects against que
 - An account locks for 15 minutes after 5 failed logins. Failures are also limited per IP when `TRUST_PROXY=1`.
 - Login takes the same time whether or not the account exists.
 - Logins and logouts are written to the audit log.
+- Optional two-factor login (TOTP, RFC 6238). Secrets are encrypted with AES-256-GCM (`MFA_ENCRYPTION_KEY`); codes cannot be reused; 10 one-time recovery codes are stored as hashes. A business can require it for everyone.
+- Invitations are one-time, 72-hour links; only a hash of the token is stored.
+- API keys (`/api/v1`) are stored as SHA-256 hashes, scoped to one business (read or write) and rate limited per key.
+- Outgoing webhooks are signed (HMAC-SHA256, `X-Signal-Signature`), HTTPS-only, never sent to private or internal addresses in production, and never follow redirects.
 
 ### Authorisation
 - `can()` checks the user's role for that specific business, or their group role. Each URL is scoped to one business, or to "all businesses" for group roles.
@@ -133,6 +152,12 @@ The app role can set its own tenant settings. RLS therefore protects against que
 - Decisions and their outbox rows are written in the same transaction.
 - The relay uses `FOR UPDATE SKIP LOCKED` and stable job IDs.
 - Classification and rollups are idempotent. A sweeper catches events whose queue job was lost.
+- No double sends: a worker claims a message with one conditional `UPDATE ... WHERE status = 'queued'` that stamps a claim token, and records "handed to the mail server" before sending. A stuck claim that never reached the mail server is re-queued after `SEND_CLAIM_TIMEOUT_MINUTES`; one that may have is marked `unknown` and never re-sent automatically. Every message keeps one Message-ID, so a retry is the same email.
+- **Failed sends** page: failed and unknown emails and failed background jobs, with Retry and Retry all (owners and admins, audited). Retry only re-queues; the pre-send check runs again.
+- Health checks: web `/api/healthz` and `/api/readyz`, track `/healthz` and `/readyz`, worker `/healthz` and `/readyz` on `WORKER_HEALTH_PORT` (default 8082, includes the last successful send tick).
+- JSON logs (`LOG_LEVEL`, `LOG_FORMAT=pretty`) with an `x-request-id` per request; email addresses are masked and bodies, passwords and tokens are never logged.
+- Worker and track shut down gracefully on SIGTERM/SIGINT (stop taking work, finish in-flight work within `SHUTDOWN_TIMEOUT_MS`, close queues and the database pool).
+- CI (`.github/workflows/ci.yml`) runs the typecheck and every workspace's tests on each push and pull request.
 
 ## Metric definitions
 
@@ -165,18 +190,20 @@ A tracked link goes to a small landing page first. A person's browser runs a tin
 - Rollups.
 - Outbox, worker jobs and partition maintenance.
 
+- **Sending.** Safe test mode (capture) or SMTP (Brevo, Gmail, Microsoft 365, SES), with an allowlist. Pre-send check, per-mailbox daily limits and spacing, retries, hard-bounce suppression, List-Unsubscribe.
+- **CRM.** Lead scoring from genuine engagement only, round-robin owners, owner alert emails, lead pages with timeline and notes.
+- **Hidden bot-trap link** in every email.
+- **Nine prebuilt workflows**, including follow-ups for not opened, opened with no click, and clicked with no reply.
+- **Inbound.** Website forms with honeypot field and rate limits; IMAP reply and bounce reading.
+- **Screens.** Contacts (add, CSV import), templates editor, campaign creation, pause, resume and cancel, mailboxes, workflows, test inbox.
+- **`npm run stack`.** One-command local stack.
+- **Deliverability.** DNS checks (SPF, DKIM, DMARC, MX) with fix instructions; per-mailbox warm-up ramp; auto-pause of campaigns and mailboxes on bounce, complaint or unsubscribe limits (on by default, thresholds per business), with alerts; recipient time-zone send windows; A/B subject tests with an optional auto-winner by genuine-click rate.
+- **Team and security.** User management (invitations, roles, deactivation), two-factor login (TOTP with recovery codes, optional "require for this business"), the audit log screen with CSV export, API keys and the `/api/v1` REST API, and signed outgoing webhooks with retries.
+
 **Not built yet** (the UI marks these as "Not built yet")
-- **Sending:** there is no message dispatch and no provider adapters (Google Workspace, Microsoft 365, SMTP or ESP). The worker sends no email.
-- Contacts management and import.
-- Templates editor.
-- Workflow builder (React Flow).
-- Campaign creation.
-- Domains and deliverability settings screens.
-- Reply and bounce ingestion from providers.
+- Visual workflow builder (the nine prebuilt workflows have on/off switches and settings).
+- Provider APIs for Google Workspace and Microsoft 365 (they work today over SMTP).
 - PDF reports.
-- Audit log UI.
-- User management.
-- MFA.
 - Automatic deletion of inactive contacts (IP and browser data is already removed automatically).
 
 Docker files are written but have not been run in this environment.

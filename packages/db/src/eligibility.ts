@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { mailboxLimitToday } from './deliverability/ops';
 import { emailHash } from './email';
 import { rowsOf, type Tx } from './tenant';
 
@@ -29,6 +30,10 @@ interface Row {
   mailbox_id: string | null;
   mailbox_status: string | null;
   daily_limit: number | null;
+  warmup_start_date: string | null;
+  warmup_start_volume: number | null;
+  warmup_growth_pct: string | number | null;
+  warmup_target: number | null;
   group_id: string;
   organization_id: string;
 }
@@ -42,6 +47,7 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
   const rows = rowsOf<Row>(await tx.execute(sql`
     SELECT m.status, c.status AS contact_status, c.email, c.recipient_type, c.lawful_basis,
            cp.status AS campaign_status, m.mailbox_id, mb.status AS mailbox_status, mb.daily_limit,
+           mb.warmup_start_date::text AS warmup_start_date, mb.warmup_start_volume, mb.warmup_growth_pct, mb.warmup_target,
            o.group_id, m.organization_id
     FROM messages m
     JOIN contacts c ON c.organization_id = m.organization_id AND c.id = m.contact_id
@@ -81,9 +87,11 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
   const sentToday = rowsOf<{ n: number }>(await tx.execute(sql`
     SELECT count(*)::int AS n FROM messages
     WHERE mailbox_id = ${r.mailbox_id} AND status IN ('dispatching', 'accepted', 'unknown')
-      AND created_at >= date_trunc('day', now())
+      AND COALESCE(accepted_at, dispatch_started_at, created_at) >= date_trunc('day', now())
   `));
-  if ((sentToday[0]?.n ?? 0) >= (r.daily_limit ?? 0)) return { ok: false, reason: 'daily_limit_reached' };
+  // Warm-up: the effective limit is min(daily limit, today's ramp value).
+  const limit = r.daily_limit == null ? 0 : mailboxLimitToday({ ...r, daily_limit: r.daily_limit });
+  if ((sentToday[0]?.n ?? 0) >= limit) return { ok: false, reason: 'daily_limit_reached' };
 
   return { ok: true };
 }

@@ -3,7 +3,8 @@ import type { NextConfig } from 'next';
 const config: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
-  output: 'standalone',
+  // Standalone output is for the Docker image. `npm run stack` serves with `next start`, which does not support it.
+  ...(process.env.SIGNAL_LOCAL_STACK === '1' ? {} : { output: 'standalone' as const }),
   transpilePackages: ['@signal/db', '@signal/engagement'],
   serverExternalPackages: ['@node-rs/argon2', 'postgres'],
   experimental: {

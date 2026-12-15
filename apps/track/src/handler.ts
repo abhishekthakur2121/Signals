@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { emailHash, rowsOf, withTenant, type Db } from '@signal/db';
+import { emailHash, recordInboundSubmission, rowsOf, withTenant, type Db } from '@signal/db';
 import { signToken, verifyToken } from '@signal/engagement';
 import { sql } from 'drizzle-orm';
 import type { AsnLookup } from './asn';
@@ -22,6 +22,8 @@ export interface Deps {
   secret: string;
   asn: AsnLookup;
   now?: () => Date;
+  /** Web app URL for links in owner alert emails. */
+  appOrigin?: string;
 }
 
 // 1×1 transparent GIF
@@ -34,10 +36,10 @@ const BASE_HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow',
 };
 const notFound = (): TrackResponse => ({ status: 404, headers: { ...BASE_HEADERS, 'Content-Type': 'text/plain' }, body: 'Not found' });
-const html = (status: number, body: string): TrackResponse => ({
+const html = (status: number, body: string, title = 'Email preferences'): TrackResponse => ({
   status,
   headers: { ...BASE_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" },
-  body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email preferences</title><body style="font:15px/1.5 system-ui,sans-serif;max-width:480px;margin:15vh auto;padding:0 16px;color:#16171a">${body}</body>`,
+  body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font:15px/1.5 system-ui,sans-serif;max-width:480px;margin:15vh auto;padding:0 16px;color:#16171a">${body}</body>`,
 });
 
 /**
@@ -46,6 +48,10 @@ const html = (status: number, body: string): TrackResponse => ({
  */
 export async function handle(req: TrackRequest, deps: Deps): Promise<TrackResponse> {
   if (req.path === '/healthz') return { status: 200, headers: { 'Content-Type': 'text/plain' }, body: 'ok' };
+  // Destination of the hidden bot-trap link: only automated clients ever get here.
+  if (req.path === '/hp') return { status: 200, headers: { ...BASE_HEADERS, 'Content-Type': 'text/plain' }, body: '' };
+  const f = /^\/f\/([A-Za-z0-9_-]{20,64})$/.exec(req.path);
+  if (f) return inboundForm(req, deps, f[1]!);
   const m = /^\/([couv])\/([A-Za-z0-9_\-.]{20,512}?)(?:\.gif)?$/.exec(req.path);
   if (!m) return notFound();
   const claims = verifyToken(m[2]!, deps.secret);
@@ -201,4 +207,102 @@ async function unsubscribe(req: TrackRequest, deps: Deps, orgId: string, message
   });
   if (!ok) return notFound();
   return html(200, `<h1 style="font-size:20px">You're unsubscribed</h1><p>You won't receive further marketing emails from this sender. It can take a moment for any email already in transit to stop.</p>`);
+}
+
+// ───────────────────────── inbound website forms ─────────────────────────
+const FORM_CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' };
+const EMAIL_RE = /^[^@\s<>"']{1,64}@[^@\s<>"']+\.[^@\s<>"']{2,}$/;
+const CONTROL = new RegExp('[' + String.fromCharCode(0) + '-' + String.fromCharCode(8) + String.fromCharCode(11) + String.fromCharCode(12) + String.fromCharCode(14) + '-' + String.fromCharCode(31) + ']', 'g');
+const recent = new Map<string, number[]>();
+
+/** At most 5 submissions per IP per form in 10 minutes (in memory; one tracking process). */
+function rateLimited(key: string, now: number): boolean {
+  const list = (recent.get(key) ?? []).filter((t) => now - t < 600_000);
+  list.push(now);
+  recent.set(key, list);
+  if (recent.size > 50_000) recent.clear();
+  return list.length > 5;
+}
+
+function parseForm(req: TrackRequest): Record<string, string> | null {
+  const type = (req.headers['content-type'] ?? '').toLowerCase();
+  const body = req.body ?? '';
+  try {
+    if (type.includes('application/json')) {
+      const o = JSON.parse(body) as Record<string, unknown>;
+      if (typeof o !== 'object' || o === null || Array.isArray(o)) return null;
+      return Object.fromEntries(Object.entries(o).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k, String(v)]));
+    }
+    if (type.includes('application/x-www-form-urlencoded') || type === '') return Object.fromEntries(new URLSearchParams(body));
+  } catch { /* fall through */ }
+  return null;
+}
+
+const field = (f: Record<string, string>, names: string[], max: number): string | null => {
+  for (const n of names) {
+    const v = f[n]?.replace(CONTROL, '').trim();
+    if (v) return v.slice(0, max);
+  }
+  return null;
+};
+
+/**
+ * Website enquiry form endpoint: POST /f/<public key>. Accepts a normal HTML form post or JSON.
+ * Bots are filtered with a hidden "website" field (people never see or fill it): such posts get
+ * the normal thank-you response but are discarded.
+ */
+async function inboundForm(req: TrackRequest, deps: Deps, key: string): Promise<TrackResponse> {
+  const method = req.method.toUpperCase();
+  if (method === 'OPTIONS') return { status: 204, headers: { ...BASE_HEADERS, ...FORM_CORS }, body: '' };
+  if (method !== 'POST') return { status: 405, headers: { ...BASE_HEADERS, Allow: 'POST' }, body: '' };
+  const wantsJson = (req.headers['content-type'] ?? '').includes('json') || (req.headers.accept ?? '').includes('application/json');
+  const reply = (status: number, msg: string, successUrl?: string | null): TrackResponse => {
+    if (wantsJson) {
+      return { status, headers: { ...BASE_HEADERS, ...FORM_CORS, 'Content-Type': 'application/json' },
+        body: JSON.stringify(status < 300 ? { ok: true } : { ok: false, error: msg }) };
+    }
+    if (status < 300 && successUrl) return { status: 303, headers: { ...BASE_HEADERS, Location: successUrl }, body: '' };
+    const page = html(status, `<h1 style="font-size:20px">${status < 300 ? 'Thank you' : 'Sorry'}</h1><p>${escAttr(msg)}</p>`, status < 300 ? 'Thank you' : 'Sorry');
+    return { ...page, headers: { ...page.headers, ...FORM_CORS } };
+  };
+
+  const [form] = await withTenant(deps.db, { userId: null, groupId: null, orgIds: [] }, async (tx) =>
+    rowsOf<{ form_id: string; organization_id: string }>(await tx.execute(sql`SELECT form_id, organization_id FROM resolve_inbound_form(${key})`)));
+  if (!form) return notFound();
+
+  const data = parseForm(req);
+  if (!data) return reply(415, 'Send the form as a normal form post or JSON.');
+  const now = deps.now?.() ?? new Date();
+  const ctx = { userId: null, groupId: null, orgIds: [form.organization_id] };
+  const [cfg] = await withTenant(deps.db, ctx, async (tx) => rowsOf<{
+    name: string; recipient_type: 'corporate' | 'individual' | 'unknown'; success_url: string | null; send_ack: boolean; daily_cap: number; today: number;
+  }>(await tx.execute(sql`
+    SELECT f.name, f.recipient_type, f.success_url, f.send_ack, f.daily_cap,
+      (SELECT count(*)::int FROM lead_activities a WHERE a.organization_id = f.organization_id AND a.kind = 'inbound_form'
+         AND a.detail->>'formId' = f.id::text AND a.at > ${now}::timestamptz - interval '1 day') AS today
+    FROM inbound_forms f WHERE f.id = ${form.form_id}`)));
+  if (!cfg) return notFound();
+  const thanks = 'Thanks, we have received your message and will be in touch shortly.';
+
+  // Honeypot: a hidden field people never fill in. Pretend success, store nothing.
+  if (field(data, ['website', 'url', 'homepage'], 500)) return reply(200, thanks, cfg.success_url);
+  if (rateLimited(`${key}|${req.ip ?? '?'}`, now.getTime())) return reply(429, 'Too many submissions. Please try again later.');
+  if (cfg.today >= cfg.daily_cap) return reply(429, 'We are receiving a lot of messages right now. Please try again later.');
+
+  const email = field(data, ['email', 'Email', 'email_address'], 254);
+  if (!email || !EMAIL_RE.test(email)) return reply(400, 'Please enter a valid email address.');
+  const full = field(data, ['name', 'full_name'], 200);
+  const parts = full ? full.split(/\s+/) : [];
+  const consent = ['on', 'true', '1', 'yes'].includes((data.consent ?? data.marketing_consent ?? '').toLowerCase());
+  await withTenant(deps.db, ctx, (tx) => recordInboundSubmission(tx, {
+    orgId: form.organization_id, formId: form.form_id, formName: cfg.name, recipientType: cfg.recipient_type, sendAck: cfg.send_ack,
+    email,
+    firstName: field(data, ['first_name', 'firstname', 'firstName'], 100) ?? (parts[0]?.slice(0, 100) ?? null),
+    lastName: field(data, ['last_name', 'lastname', 'lastName'], 100) ?? (parts.length > 1 ? parts.slice(1).join(' ').slice(0, 100) : null),
+    company: field(data, ['company', 'organisation', 'organization'], 200),
+    phone: field(data, ['phone', 'telephone', 'tel'], 40),
+    message: field(data, ['message', 'enquiry', 'inquiry', 'comments'], 5000),
+    consent, at: now,
+  }, { appOrigin: deps.appOrigin ?? 'http://localhost:3000' }));
+  return reply(200, thanks, cfg.success_url);
 }

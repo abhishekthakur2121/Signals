@@ -26,10 +26,17 @@ export interface Actor {
   roles: Record<string, OrgRole>;
   /** All businesses in the group: names/colours only, for the switcher. */
   directory: BusinessRef[];
+  /** Two-factor login is switched on for this user. */
+  mfaEnabled: boolean;
+  /** A business this user can open requires two-factor login. */
+  mfaRequired: boolean;
 }
 
-/** Current user, resolved once per request. Null if not signed in. */
-export const getActor = cache(async (): Promise<Actor | null> => {
+/**
+ * Signed-in user, resolved once per request, whether or not they still have to set up two-factor
+ * login. Only the two-factor setup page should use this directly.
+ */
+export const getActorForMfaSetup = cache(async (): Promise<Actor | null> => {
   const s = await readSession();
   if (!s) return null;
   const [u] = await db()
@@ -40,7 +47,8 @@ export const getActor = cache(async (): Promise<Actor | null> => {
   if (!u) return null;
   const [ids] = rowsOf<{ ids: string[] | string }>(await db().execute(sql`SELECT auth_org_ids(${u.id}) AS ids`));
   const directory = rowsOf<BusinessRef>(await db().execute(sql`SELECT * FROM group_directory(${u.id})`));
-  const ms = await db().select().from(memberships).where(eq(memberships.userId, u.id));
+  const ms = await db().select().from(memberships).where(and(eq(memberships.userId, u.id), isNull(memberships.deactivatedAt)));
+  const [req] = rowsOf<{ r: boolean }>(await db().execute(sql`SELECT auth_mfa_required(${u.id}) AS r`));
   return {
     userId: u.id,
     sessionId: s.sessionId,
@@ -51,7 +59,21 @@ export const getActor = cache(async (): Promise<Actor | null> => {
     orgIds: parsePgArray(ids?.ids),
     roles: Object.fromEntries(ms.map((m) => [m.organizationId, m.role])),
     directory,
+    mfaEnabled: !!u.mfaEnabledAt,
+    mfaRequired: !!req?.r,
   };
+});
+
+/** Must this user set up two-factor login before doing anything else? */
+export const needsMfaSetup = (a: Pick<Actor, 'mfaEnabled' | 'mfaRequired'>) => a.mfaRequired && !a.mfaEnabled;
+
+/**
+ * Current user, resolved once per request. Null if not signed in, or if a business they belong to
+ * requires two-factor login and they have not set it up yet (so API routes refuse them too).
+ */
+export const getActor = cache(async (): Promise<Actor | null> => {
+  const a = await getActorForMfaSetup();
+  return a && !needsMfaSetup(a) ? a : null;
 });
 
 /** Drivers return uuid[] either as a JS array or as the text form '{a,b}'. */
@@ -62,8 +84,9 @@ function parsePgArray(v: string[] | string | undefined): string[] {
 }
 
 export async function requireActor(): Promise<Actor> {
-  const a = await getActor();
+  const a = await getActorForMfaSetup();
   if (!a) redirect('/login');
+  if (needsMfaSetup(a)) redirect('/account/security?required=1');
   return a;
 }
 
