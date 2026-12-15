@@ -1,11 +1,13 @@
 import {
-  cancelEnrollmentsForContact, checkEligibility, completeFinishedCampaigns, emailHash, enrollAfterSend, rebuildCampaignRollups, remindIdleLeads,
+  cancelEnrollmentsForContact, checkEligibility, completeFinishedCampaigns, deferOutsideSendWindow, emailHash, enrollAfterSend, rebuildCampaignRollups, remindIdleLeads,
   rowsOf, runDueEnrollments, withTenant, type CrmEnv, type Db, type TenantContext, type Tx,
 } from '@signal/db';
 import { CURRENT_RULESET, signToken } from '@signal/engagement';
 import { sql } from 'drizzle-orm';
+import { claimMessage, holdsClaim, markHandedOff, newClaimToken, recoverStuckClaims, releaseClaims, stableMessageId } from './claim';
 import type { Mailer } from './mailer';
 import { renderEmail, replySubject, type RenderLink } from './render';
+import { MailboxGate, runPerKey } from './schedule';
 
 /**
  * Send pipeline, run by the worker on a timer for each business.
@@ -15,8 +17,9 @@ import { renderEmail, replySubject, type RenderLink } from './render';
  *   2. Mark the survivors 'dispatching' and commit BEFORE talking to the mail server.
  *   3. Render and send. Mark accepted / failed / retry.
  *
- * A crash during step 3 leaves the message 'dispatching'; after 15 minutes it becomes 'unknown'
- * and is never re-sent automatically, so nobody gets the same email twice.
+ * Claims are atomic and carry a per-run token (see claim.ts), so a message is sent at most once
+ * even with several workers. A stuck claim that never reached the mail server is re-queued after
+ * claimTimeoutMs; one that may have reached it becomes 'unknown' and is never re-sent automatically.
  */
 
 export interface DispatchEnv {
@@ -27,7 +30,13 @@ export interface DispatchEnv {
   /** Minimum gap between two emails from the same mailbox (smtp mode). */
   minGapMs: number;
   batch: number;
+  /** Mailboxes sending at the same time (each mailbox stays serial and spaced). Default 1. */
+  concurrency?: number;
   notifyFrom?: string;
+  /** After this long a claim is considered stuck (default 15 minutes). */
+  claimTimeoutMs?: number;
+  /** Graceful shutdown: when this returns true, claims not yet handed to the mail server are given back. */
+  shouldStop?: () => boolean;
 }
 
 const system = (orgId: string): TenantContext => ({ userId: null, groupId: null, orgIds: [orgId] });
@@ -37,11 +46,10 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
   const stats = { sent: 0, blocked: 0, failed: 0, deferred: 0 };
   const gap = env.mailer.mode === 'smtp' ? env.minGapMs : 0;
 
+  const token = newClaimToken();
   const claimed = await withTenant(db, system(orgId), async (tx) => {
-    // Messages stuck mid-send after a crash: mark unknown, never resend blindly.
-    await tx.execute(sql`
-      UPDATE messages SET status = 'unknown', last_error = 'No confirmation from the mail server before a restart; not re-sent automatically'
-      WHERE organization_id = ${orgId} AND status = 'dispatching' AND dispatch_started_at < ${now}::timestamptz - interval '15 minutes'`);
+    // Claims stuck after a crash: re-queue if never handed off, otherwise 'unknown' (never resent blindly).
+    await recoverStuckClaims(tx, orgId, now, env.claimTimeoutMs ?? 15 * 60_000);
 
     const rows = rowsOf<{ id: string; mailbox_id: string | null; last_sent_at: string | null }>(await tx.execute(sql`
       SELECT m.id, m.mailbox_id, mb.last_sent_at
@@ -51,19 +59,20 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
       WHERE m.organization_id = ${orgId} AND m.status = 'queued'
         AND (m.scheduled_for IS NULL OR m.scheduled_for <= ${now})
         AND (m.campaign_id IS NULL OR cp.status = 'sending')
+        AND (mb.status IS DISTINCT FROM 'paused')   -- paused (or auto-paused) mailbox: wait, do not block
       ORDER BY COALESCE(m.scheduled_for, m.created_at), m.id
       LIMIT ${env.batch}
       FOR UPDATE OF m SKIP LOCKED`));
 
-    const busy = new Set<string>();
-    const out: string[] = [];
+    const gate = new MailboxGate({ gapMs: gap, now: now.getTime() });
+    const out: { id: string; mailbox: string }[] = [];
     for (const r of rows) {
       const mb = r.mailbox_id ?? '';
-      if (busy.has(mb)) { stats.deferred++; continue; }
-      if (gap && r.last_sent_at && new Date(r.last_sent_at).getTime() + gap > now.getTime()) { busy.add(mb); stats.deferred++; continue; }
+      if (!gate.canTake(mb, r.last_sent_at)) { stats.deferred++; continue; }
+      if (await deferOutsideSendWindow(tx, orgId, r.id, now)) { stats.deferred++; continue; } // recipient-local send window
       const ok = await checkEligibility(tx, r.id);
       if (!ok.ok) {
-        if (ok.reason === 'daily_limit_reached') { busy.add(mb); stats.deferred++; continue; }
+        if (ok.reason === 'daily_limit_reached') { gate.close(mb); stats.deferred++; continue; }
         if (ok.reason === 'campaign_not_active' && ok.detail === 'paused') { stats.deferred++; continue; }
         await tx.execute(sql`
           UPDATE messages SET status = 'blocked', blocked_reason = ${ok.detail ? `${ok.reason}: ${ok.detail}` : ok.reason}
@@ -71,19 +80,22 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
         stats.blocked++;
         continue;
       }
-      await tx.execute(sql`
-        UPDATE messages SET status = 'dispatching', dispatch_started_at = ${now}, attempts = attempts + 1 WHERE id = ${r.id}`);
+      if (!(await claimMessage(tx, orgId, r.id, token, now))) continue; // another worker won it
       if (r.mailbox_id) await tx.execute(sql`UPDATE mailboxes SET last_sent_at = ${now} WHERE id = ${r.mailbox_id}`);
-      if (gap) busy.add(mb);
-      out.push(r.id);
+      gate.take(mb);
+      out.push({ id: r.id, mailbox: mb });
     }
     return out;
   });
 
-  for (const id of claimed) {
-    const r = await sendOne(db, orgId, id, env);
-    stats[r]++;
-  }
+  // Different mailboxes send in parallel; one mailbox's emails go one at a time, in order.
+  // On shutdown, emails not yet handed to the mail server are released back to the queue.
+  const unsent: string[] = [];
+  await runPerKey(claimed, (c) => c.mailbox, async (c) => {
+    if (env.shouldStop?.()) { unsent.push(c.id); return; }
+    stats[await sendOne(db, orgId, c.id, env, token)]++;
+  }, { concurrency: env.concurrency ?? 1 });
+  if (unsent.length) await withTenant(db, system(orgId), (tx) => releaseClaims(tx, orgId, unsent, token));
   return stats;
 }
 
@@ -95,12 +107,12 @@ interface MsgRow {
   parent_subject: string | null; parent_header: string | null; open_on: boolean;
 }
 
-async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEnv): Promise<'sent' | 'blocked' | 'failed' | 'deferred'> {
+async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEnv, token: string): Promise<'sent' | 'blocked' | 'failed' | 'deferred'> {
   const loaded = await withTenant(db, system(orgId), async (tx) => {
     const [m] = rowsOf<MsgRow>(await tx.execute(sql`
       SELECT m.id, m.kind, m.message_id_header, m.attempts, m.followup_text, m.contact_id, m.campaign_id,
              c.email, c.first_name, c.last_name, c.company,
-             t.subject AS t_subject, t.format AS t_format, t.text_body AS t_text, t.html_body AS t_html,
+             COALESCE(cp.subject_variants[m.ab_variant + 1], t.subject) AS t_subject, t.format AS t_format, t.text_body AS t_text, t.html_body AS t_html,
              mb.address AS mb_address, mb.display_name AS mb_name, mb.smtp_ref,
              p.subject AS parent_subject, p.message_id_header AS parent_header, o.open_tracking_enabled AS open_on
       FROM messages m
@@ -110,8 +122,10 @@ async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEn
       LEFT JOIN campaigns cp ON cp.organization_id = m.organization_id AND cp.id = m.campaign_id
       LEFT JOIN templates t ON t.organization_id = cp.organization_id AND t.id = cp.template_id
       LEFT JOIN messages p ON p.organization_id = m.organization_id AND p.id = m.parent_message_id
-      WHERE m.organization_id = ${orgId} AND m.id = ${messageId} AND m.status = 'dispatching'`));
+      WHERE m.organization_id = ${orgId} AND m.id = ${messageId} AND m.status = 'dispatching' AND m.claim_token = ${token}`));
     if (!m) return null;
+    // Committed before the mail server is contacted: from here on a crash means 'unknown', not a resend.
+    if (!(await markHandedOff(tx, orgId, m.id, token))) return null;
     const links = rowsOf<{ id: string; url: string; is_honeypot: boolean }>(await tx.execute(sql`
       SELECT id, url, is_honeypot FROM links WHERE organization_id = ${orgId} AND campaign_id = ${m.campaign_id}`));
     return { m, links: links.map((l): RenderLink => ({ id: l.id, url: l.url, isHoneypot: l.is_honeypot })) };
@@ -144,6 +158,8 @@ async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEn
     : ({ ok: false, permanent: true, bounce: false, error: 'not_on_test_allowlist' } as const);
 
   return withTenant(db, system(orgId), async (tx) => {
+    // The claim was taken away (retried from the Failed sends page meanwhile): leave the new owner alone.
+    if (!(await holdsClaim(tx, orgId, m.id, token))) return 'deferred';
     if (result.ok) {
       const at = new Date();
       await tx.execute(sql`
@@ -223,9 +239,11 @@ export async function sendNotifications(db: Db, orgId: string, env: DispatchEnv,
     });
     if (!n) break;
     if (n.skip) continue;
+    const fromAddr = env.notifyFrom ?? n.from_addr ?? 'signal@localhost';
     const r = await env.mailer.send({
-      orgId, notificationId: n.id, from: { name: `Signal · ${n.org_name}`, address: env.notifyFrom ?? n.from_addr ?? 'signal@localhost' },
+      orgId, notificationId: n.id, from: { name: `Signal · ${n.org_name}`, address: fromAddr },
       to: n.to_email, subject: n.subject, text: n.text_body, html: null, headers: { 'Auto-Submitted': 'auto-generated' }, smtpRef: n.smtp_ref,
+      messageIdHeader: stableMessageId('n', n.id, fromAddr), // same id on every attempt
     });
     const final = !r.ok && (r.permanent || n.attempts + 1 >= MAX_ATTEMPTS);
     await withTenant(db, system(orgId), (tx) => tx.execute(r.ok

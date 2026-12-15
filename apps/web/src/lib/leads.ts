@@ -1,7 +1,9 @@
 import 'server-only';
 import { rowsOf, withTenant, type TenantContext } from '@signal/db';
 import { sql } from 'drizzle-orm';
+import { CONTACT_SEARCH } from './contacts';
 import { db } from './db';
+import { COUNT_CAP, countCapped, decodeCursor, finishPage, keyset, likePattern, PAGE_SIZE, type Count, type Dir, type KeyKind } from './paging';
 
 export const LEAD_STATUSES = ['new', 'contacted', 'qualified', 'won', 'lost', 'engaged'] as const;
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
@@ -15,41 +17,62 @@ export interface LeadRow {
   ownerId: string | null; ownerName: string | null; lastActivityAt: string; assignedAt: string | null; hot: boolean;
 }
 
-export interface LeadFilter { status?: string; owner?: string; source?: string; q?: string; mineEmail?: string }
+export interface LeadFilter { status?: string; owner?: string; source?: string; q?: string; mineEmail?: string; cursor?: string; dir?: Dir }
 
-export async function listLeads(ctx: TenantContext, f: LeadFilter, limit = 300) {
-  const status = f.status && f.status !== 'all' ? f.status : null;
+/**
+ * One page (50) of leads: highest score first, then most recent activity. For one status tab the
+ * sort key is (score, last_activity_at, id), served by leads_org_status_rank_idx; the "All" tab puts
+ * New leads first, so its key starts with (status = 'new').
+ */
+export async function listLeads(ctx: TenantContext, f: LeadFilter, limit = PAGE_SIZE) {
+  const status = f.status && f.status !== 'all' && (LEAD_STATUSES as readonly string[]).includes(f.status) ? f.status : null;
   const source = f.source && ['outbound', 'inbound', 'manual'].includes(f.source) ? f.source : null;
-  const q = f.q ? `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+  const q = likePattern(f.q);
   const owner = f.owner === 'unassigned' ? 'unassigned' : f.owner === 'mine' ? 'mine' : null;
+  const kinds: KeyKind[] = status ? ['int', 'ts', 'uuid'] : ['bool', 'int', 'ts', 'uuid'];
+  const cols = status ? [sql`l.score`, sql`l.last_activity_at`, sql`l.id`] : [sql`(l.status = 'new')`, sql`l.score`, sql`l.last_activity_at`, sql`l.id`];
+  const cursor = decodeCursor(f.cursor, kinds);
+  const dir: Dir = f.dir === 'prev' ? 'prev' : 'next';
+  const ks = keyset(cols, kinds, cursor, dir);
+  const where = sql`(${status}::text IS NULL OR l.status = ${status})
+        AND (${source}::text IS NULL OR l.source = ${source})
+        AND (${owner}::text IS NULL OR (${owner} = 'unassigned' AND l.owner_id IS NULL)
+             OR (${owner} = 'mine' AND l.owner_id IN (SELECT lo2.id FROM lead_owners lo2 WHERE lo2.organization_id = l.organization_id
+                                                     AND lower(lo2.email) = lower(${f.mineEmail ?? ''}))))
+        AND (${q}::text IS NULL OR EXISTS (SELECT 1 FROM contacts c2 WHERE c2.organization_id = l.organization_id AND c2.id = l.contact_id
+                                           AND ${CONTACT_SEARCH('c2')} ILIKE ${q}))`;
   return withTenant(db(), ctx, async (tx) => {
-    const rows = rowsOf<{
+    const fetched = rowsOf<{
       id: string; organization_id: string; status: LeadStatus; source: string; score: number; genuine_clicks: number; bot_clicks: number; replies: number;
       email: string; first_name: string | null; last_name: string | null; company: string | null; owner_id: string | null; owner_name: string | null;
-      last_activity_at: string; assigned_at: string | null; hot: boolean;
+      last_activity_at: string; k_ts: string; assigned_at: string | null; hot: boolean;
     }>(await tx.execute(sql`
       SELECT l.id, l.organization_id, l.status, l.source, l.score, l.genuine_clicks, l.bot_clicks, l.replies,
-             c.email, c.first_name, c.last_name, c.company, l.owner_id, lo.name AS owner_name, l.last_activity_at, l.assigned_at,
-             l.score >= o.hot_threshold AS hot
+             c.email, c.first_name, c.last_name, c.company, l.owner_id, lo.name AS owner_name, l.last_activity_at,
+             l.last_activity_at::text AS k_ts, l.assigned_at, l.score >= o.hot_threshold AS hot
       FROM leads l
       JOIN contacts c ON c.organization_id = l.organization_id AND c.id = l.contact_id
       JOIN organizations o ON o.id = l.organization_id
       LEFT JOIN lead_owners lo ON lo.organization_id = l.organization_id AND lo.id = l.owner_id
-      WHERE (${status}::text IS NULL OR l.status = ${status})
-        AND (${source}::text IS NULL OR l.source = ${source})
-        AND (${owner}::text IS NULL OR (${owner} = 'unassigned' AND l.owner_id IS NULL)
-             OR (${owner} = 'mine' AND (lower(lo.email) = lower(${f.mineEmail ?? ''}))))
-        AND (${q}::text IS NULL OR c.email ILIKE ${q} OR c.company ILIKE ${q} OR (c.first_name || ' ' || COALESCE(c.last_name, '')) ILIKE ${q})
-      ORDER BY (l.status = 'new') DESC, l.score DESC, l.last_activity_at DESC
-      LIMIT ${limit}`));
-    const counts = rowsOf<{ status: string; n: number }>(await tx.execute(sql`SELECT status, count(*)::int AS n FROM leads GROUP BY status`));
+      WHERE ${where} AND ${ks.where}
+      ORDER BY ${ks.order}
+      LIMIT ${limit + 1}`));
+    const page = finishPage(fetched, limit, cursor, dir, (r) =>
+      status ? [r.score, r.k_ts, r.id] : [r.status === 'new', r.score, r.k_ts, r.id]);
+    const total = await countCapped(tx, sql`FROM leads l WHERE ${where}`);
+    const counts = rowsOf<{ status: string; n: number }>(await tx.execute(sql`
+      SELECT s.status, (SELECT count(*)::int FROM (SELECT 1 FROM leads l WHERE l.status = s.status LIMIT ${COUNT_CAP + 1}) x) AS n
+      FROM unnest(${`{${LEAD_STATUSES.join(',')}}`}::text[]) AS s(status)`));
     return {
-      rows: rows.map((r): LeadRow => ({
+      rows: page.rows.map((r): LeadRow => ({
         id: r.id, orgId: r.organization_id, status: r.status, source: r.source, score: r.score, genuineClicks: r.genuine_clicks,
         botClicks: r.bot_clicks, replies: r.replies, email: r.email, firstName: r.first_name, lastName: r.last_name, company: r.company,
         ownerId: r.owner_id, ownerName: r.owner_name, lastActivityAt: r.last_activity_at, assignedAt: r.assigned_at, hot: r.hot,
       })),
-      counts: Object.fromEntries(counts.map((c) => [c.status, c.n])) as Record<string, number>,
+      next: page.next,
+      prev: page.prev,
+      total,
+      counts: Object.fromEntries(counts.map((c) => [c.status, { n: c.n, exact: c.n <= COUNT_CAP }])) as Record<string, Count>,
     };
   });
 }

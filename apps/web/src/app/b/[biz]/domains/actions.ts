@@ -50,7 +50,10 @@ export async function toggleMailboxAction(form: FormData) {
   await withTenant(db(), a.ctx, async (tx) => {
     // Only flips between active and paused. 'restricted' / 'disconnected' are set by the system and need a look first.
     const [r] = rowsOf<{ status: string }>(await tx.execute(sql`
-      UPDATE mailboxes SET status = CASE status WHEN 'active' THEN 'paused' ELSE 'active' END
+      UPDATE mailboxes SET status = CASE status WHEN 'active' THEN 'paused' ELSE 'active' END,
+        -- Resuming after an auto-pause: safety rates start counting again from now.
+        safety_reset_at = CASE WHEN status = 'paused' AND paused_reason IS NOT NULL THEN now() ELSE safety_reset_at END,
+        paused_reason = NULL
       WHERE organization_id = ${a.org.id} AND id = ${id} AND status IN ('active', 'paused') RETURNING status`));
     if (r) await audit(tx, { groupId: a.actor.groupId, organizationId: a.org.id, actorUserId: a.actor.userId, action: r.status === 'paused' ? 'mailbox.pause' : 'mailbox.resume', entityType: 'mailbox', entityId: id, ip: a.ip });
   });

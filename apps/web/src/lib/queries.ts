@@ -3,6 +3,7 @@ import { CURRENT_RULESET } from '@signal/engagement';
 import { rowsOf, withTenant, type TenantContext, type Tx } from '@signal/db';
 import { sql } from 'drizzle-orm';
 import { db } from './db';
+import { countCapped, decodeCursor, finishPage, keyset, likePattern, PAGE_SIZE, type Dir, type KeyKind } from './paging';
 
 const RS = CURRENT_RULESET.version;
 const q = async <R>(tx: Tx, query: ReturnType<typeof sql>) => rowsOf<R>(await tx.execute(query));
@@ -146,15 +147,40 @@ export interface CampaignListRow {
   id: string; orgId: string; name: string; status: string; recipients: number; delivered: number; human: number; rawClicks: number;
 }
 
-export async function listCampaigns(ctx: TenantContext): Promise<CampaignListRow[]> {
-  return withTenant(db(), ctx, (tx) => q<CampaignListRow>(tx, sql`
-    SELECT c.id, c.organization_id AS "orgId", c.name, c.status,
-      (SELECT count(*)::int FROM messages m WHERE m.campaign_id = c.id) AS recipients,
-      coalesce(sum(r.accepted),0)::int AS delivered, coalesce(sum(r.human_clicks),0)::int AS human,
-      coalesce(sum(r.raw_clicks),0)::int AS "rawClicks"
-    FROM campaigns c
-    LEFT JOIN rollup_campaign_daily r ON r.campaign_id = c.id AND r.ruleset_version = ${RS}
-    GROUP BY c.id ORDER BY c.created_at DESC`));
+export const CAMPAIGN_STATUSES = ['draft', 'scheduled', 'sending', 'paused', 'completed', 'cancelled'] as const;
+const CAMPAIGN_KEY: KeyKind[] = ['ts', 'uuid'];
+
+/**
+ * One page (50) of campaigns, newest first. The page is chosen first (keyset on
+ * campaigns_org_created_id_idx), then recipients and rollup totals are summed for those 50 only.
+ */
+export async function listCampaigns(ctx: TenantContext, f: { q?: string; status?: string; cursor?: string; dir?: Dir } = {}, limit = PAGE_SIZE) {
+  const search = likePattern(f.q);
+  const status = f.status && (CAMPAIGN_STATUSES as readonly string[]).includes(f.status) ? f.status : null;
+  const cursor = decodeCursor(f.cursor, CAMPAIGN_KEY);
+  const dir: Dir = f.dir === 'prev' ? 'prev' : 'next';
+  const ks = keyset([sql`c.created_at`, sql`c.id`], CAMPAIGN_KEY, cursor, dir);
+  const where = sql`(${status}::text IS NULL OR c.status = ${status}) AND (${search}::text IS NULL OR c.name ILIKE ${search})`;
+  const pageOrder = keyset([sql`p.created_at`, sql`p.id`], CAMPAIGN_KEY, cursor, dir).order;
+  return withTenant(db(), ctx, async (tx) => {
+    const fetched = await q<CampaignListRow & { k_ts: string }>(tx, sql`
+      WITH p AS (
+        SELECT c.id, c.organization_id, c.name, c.status, c.created_at FROM campaigns c
+        WHERE ${where} AND ${ks.where} ORDER BY ${ks.order} LIMIT ${limit + 1}
+      )
+      SELECT p.id, p.organization_id AS "orgId", p.name, p.status, p.created_at::text AS k_ts,
+        (SELECT count(*)::int FROM messages m WHERE m.organization_id = p.organization_id AND m.campaign_id = p.id) AS recipients,
+        coalesce(r.delivered, 0)::int AS delivered, coalesce(r.human, 0)::int AS human, coalesce(r.raw, 0)::int AS "rawClicks"
+      FROM p
+      LEFT JOIN LATERAL (
+        SELECT sum(accepted) AS delivered, sum(human_clicks) AS human, sum(raw_clicks) AS raw FROM rollup_campaign_daily r
+        WHERE r.organization_id = p.organization_id AND r.campaign_id = p.id AND r.ruleset_version = ${RS}
+      ) r ON TRUE
+      ORDER BY ${pageOrder}`);
+    const page = finishPage(fetched, limit, cursor, dir, (r) => [r.k_ts, r.id]);
+    const total = await countCapped(tx, sql`FROM campaigns c WHERE ${where}`);
+    return { ...page, rows: page.rows.map(({ k_ts: _k, ...r }) => r as CampaignListRow), total };
+  });
 }
 
 /** Lightweight list for quick search. */
