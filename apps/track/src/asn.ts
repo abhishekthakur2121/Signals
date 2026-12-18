@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import type { Logger } from '@signal/db';
 import maxmind, { type AsnResponse, type Reader } from 'maxmind';
 
 /**
@@ -10,9 +11,9 @@ export interface AsnLookup {
   lookup(ip: string | null): { asn: number | null; asnOrg: string | null };
 }
 
-export async function loadAsn(path: string | undefined): Promise<AsnLookup> {
+export async function loadAsn(path: string | undefined, log?: Pick<Logger, 'warn'>): Promise<AsnLookup> {
   if (!path) {
-    console.warn('[track] ASN_MMDB_PATH not set: network-based classification signals are disabled');
+    (log ?? { warn: (m: string) => console.warn(`[track] ${m}`) }).warn('ASN_MMDB_PATH not set: network-based classification signals are disabled');
     return { lookup: () => ({ asn: null, asnOrg: null }) };
   }
   const reader: Reader<AsnResponse> = await maxmind.open<AsnResponse>(path);

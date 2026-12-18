@@ -1,14 +1,32 @@
 import 'server-only';
-import { notFound } from 'next/navigation';
+import { rowsOf } from '@signal/db';
+import { sql } from 'drizzle-orm';
+import { headers } from 'next/headers';
+import { notFound, redirect } from 'next/navigation';
 import { cache } from 'react';
 import { requireActor, tenantContext, type Actor } from './auth/actor';
 import { resolveScope, type Scope } from './auth/permissions';
+import { db } from './db';
 
-/** Actor + resolved business scope for a /b/[biz]/... route. 404s on unknown businesses. */
+/**
+ * Actor + resolved business scope for a /b/[biz]/... route. 404s on unknown businesses; an old
+ * slug of a renamed business (in the user's group) redirects to the same page under the new one.
+ */
 export const loadScope = cache(async (biz: string): Promise<{ actor: Actor; scope: Exclude<Scope, { kind: 'not_found' }> }> => {
   const actor = await requireActor();
-  const scope = resolveScope(actor, decodeURIComponent(biz));
-  if (scope.kind === 'not_found') notFound();
+  const slug = decodeURIComponent(biz);
+  const scope = resolveScope(actor, slug);
+  if (scope.kind === 'not_found') {
+    const moved = /^[a-z0-9][a-z0-9-]{1,40}$/.test(slug)
+      ? rowsOf<{ s: string | null }>(await db().execute(sql`SELECT resolve_business_slug(${actor.userId}, ${slug}) AS s`))[0]?.s
+      : null;
+    if (moved) {
+      const path = (await headers()).get('x-pathname') ?? '';
+      const prefix = `/b/${slug}`;
+      redirect(path.startsWith(`${prefix}/`) ? `/b/${moved}${path.slice(prefix.length)}` : `/b/${moved}/overview`);
+    }
+    notFound();
+  }
   return { actor, scope };
 });
 

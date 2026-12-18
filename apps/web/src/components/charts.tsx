@@ -27,7 +27,13 @@ export function Seg<T extends string>({ value, options, onChange }: { value: T; 
 
 export interface Series { name: string; data: number[]; color: string; muted?: boolean; area?: boolean }
 
-export function LineChart({ labels, series, h = 220, unit = '%', max }: { labels: string[]; series: Series[]; h?: number; unit?: string; max?: number }) {
+/** Show every n-th x-axis label so labels never overlap (about 56px each). */
+function labelStep(count: number, width: number): number {
+  const fit = Math.max(2, Math.floor(width / 56));
+  return Math.max(1, Math.ceil(count / fit));
+}
+
+export function LineChart({ labels, series, h = 220, unit = '%', max, tipPrefix = 'Week of ' }: { labels: string[]; series: Series[]; h?: number; unit?: string; max?: number; tipPrefix?: string }) {
   const [ref, W] = useWidth();
   const [hov, setHov] = useState<number | null>(null);
   const L = 36, R = 12, T = 12, B = 26, w = Math.max(W, 200), iw = w - L - R, ih = h - T - B;
@@ -51,7 +57,7 @@ export function LineChart({ labels, series, h = 220, unit = '%', max }: { labels
             <text x={L - 8} y={y(t) + 4} textAnchor="end" fontSize="10.5" fill="var(--text3)" className="num">{Math.round(t)}{unit}</text>
           </g>
         ))}
-        {labels.map((l, i) => (i % 2 === 0 || labels.length < 8) && (
+        {labels.map((l, i) => i % labelStep(labels.length, iw) === 0 && (
           <text key={l} x={x(i)} y={h - 8} textAnchor="middle" fontSize="10.5" fill="var(--text3)">{l}</text>
         ))}
         {series.map((s) => (
@@ -70,7 +76,7 @@ export function LineChart({ labels, series, h = 220, unit = '%', max }: { labels
       </svg>
       {hov != null && (
         <div className="chart-tip" style={{ position: 'absolute', top: 4, left: Math.min(x(hov) + 12, w - 170), background: 'var(--panel)', border: '1px solid var(--line2)', borderRadius: 8, padding: '8px 10px', boxShadow: 'var(--shadow)', fontSize: 11.5, pointerEvents: 'none', minWidth: 150 }}>
-          <div className="faint" style={{ marginBottom: 4 }}>Week of {labels[hov]}</div>
+          <div className="faint" style={{ marginBottom: 4 }}>{tipPrefix}{labels[hov]}</div>
           {series.map((s) => (
             <div key={s.name} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span className="sw" style={{ background: s.color, opacity: s.muted ? 0.6 : 1 }} />{s.name}

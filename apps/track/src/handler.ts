@@ -75,7 +75,8 @@ export async function handle(req: TrackRequest, deps: Deps): Promise<TrackRespon
       SELECT l.url, o.open_tracking_enabled AS open_on, o.click_tracking_enabled AS click_on
       FROM messages msg
       JOIN organizations o ON o.id = msg.organization_id
-      LEFT JOIN links l ON l.id = ${claims.l ?? null} AND l.campaign_id = msg.campaign_id
+      LEFT JOIN links l ON l.id = ${claims.l ?? null} AND l.organization_id = msg.organization_id
+        AND (l.campaign_id = msg.campaign_id OR l.custom_workflow_id = msg.custom_workflow_id)
       WHERE msg.id = ${claims.m}`));
     if (!row) return null;
     if (claims.k === 'c' && !safeUrl(row.url)) return null;
