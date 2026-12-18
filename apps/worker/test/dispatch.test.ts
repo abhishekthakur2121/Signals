@@ -97,3 +97,35 @@ describe('send pipeline', () => {
     expect(rows.map((r) => r.status)).toEqual(['sent', 'blocked']);
   });
 });
+
+describe('archived businesses', () => {
+  const owner = async (s: string, p: unknown[] = []) => { await pg.exec('RESET ROLE'); await pg.query(s, p); await pg.exec('SET ROLE signal_app'); };
+
+  it('send nothing while archived (mail and alerts wait), and send again once unarchived, with the footer address', async () => {
+    const m = id(), c = id();
+    await owner(`INSERT INTO contacts (id, organization_id, email, email_normalized, first_name, recipient_type, lawful_basis) VALUES ($1,$2,'kim@corp.test','kim@corp.test','Kim','corporate','legitimate_interests')`, [c, a]);
+    await owner(`INSERT INTO messages (id, organization_id, campaign_id, contact_id, mailbox_id, idempotency_key, message_id_header, status) VALUES ($1,$2,$3,$4,$5,'k-arch','<k-arch@m.a.test>','queued')`, [m, a, camp, c, mb]);
+    await owner(`INSERT INTO notifications (organization_id, kind, to_email, subject, text_body, dedupe_key) VALUES ($1, 'lead_assigned', 'jonathan@corp.test', 'New lead', 'x', 'n-arch')`, [a]);
+    await owner(`INSERT INTO business_profiles (organization_id, legal_name, address_line1, city, postal_code, country) VALUES ($1, 'A Ltd', '1 High St', 'Leeds', 'LS1 4AP', 'GB')
+                 ON CONFLICT (organization_id) DO UPDATE SET legal_name = EXCLUDED.legal_name, address_line1 = EXCLUDED.address_line1, city = EXCLUDED.city, postal_code = EXCLUDED.postal_code`, [a]);
+    await owner(`UPDATE organizations SET archived_at = now() WHERE id = $1`, [a]);
+
+    const env = envWith(createMailer(db, { EMAIL_MODE: 'capture' }));
+    expect(await dispatchOrg(db, a, env)).toMatchObject({ sent: 0, blocked: 0, failed: 0 });
+    expect(await sendNotifications(db, a, env)).toBe(0);
+    const state = () => withTenant(db, ctx, async (tx) => ({
+      msg: rowsOf<{ status: string }>(await tx.execute(sql`SELECT status FROM messages WHERE id = ${m}`))[0]?.status,
+      alert: rowsOf<{ status: string }>(await tx.execute(sql`SELECT status FROM notifications WHERE dedupe_key = 'n-arch'`))[0]?.status,
+    }));
+    expect(await state()).toEqual({ msg: 'queued', alert: 'queued' });
+
+    await owner(`UPDATE organizations SET archived_at = NULL WHERE id = $1`, [a]);
+    expect(await dispatchOrg(db, a, env)).toMatchObject({ sent: 1 });
+    expect(await sendNotifications(db, a, env)).toBe(1);
+    expect(await state()).toEqual({ msg: 'accepted', alert: 'sent' });
+    const [cap] = await withTenant(db, ctx, async (tx) => rowsOf<{ text_body: string; html_body: string }>(await tx.execute(sql`
+      SELECT text_body, html_body FROM mail_captures WHERE message_id = ${m}`)));
+    expect(cap?.text_body).toContain('A Ltd, 1 High St, Leeds, LS1 4AP, United Kingdom');
+    expect(cap?.html_body).toContain('A Ltd, 1 High St, Leeds, LS1 4AP, United Kingdom<br>');
+  });
+});

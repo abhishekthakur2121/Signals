@@ -2,8 +2,9 @@
 // Tracking events are SIMULATED (scanner bursts, Apple MPP prefetches, real-looking human clicks)
 // and then classified by the real engagement engine, so every number in the UI is computed by
 // the same code paths production uses. Never run against a production database.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { buildContext, classify, CURRENT_RULESET, type TrackedEvent } from '@signal/engagement';
+import { createBusiness } from './businesses';
 import { backfillLeads } from './crm';
 import { rebuildCampaignRollups } from './rollups';
 import { insertMany } from './runners';
@@ -21,13 +22,14 @@ function prng(seed: number) {
   };
 }
 
+// Demo company details are fictional (example addresses, no real registration numbers).
 const BUSINESSES = [
-  { slug: 'gempro', name: 'Gempro', color: '#3B6FD8', domain: 'mail.gempro.co.uk', contacts: 1400 },
-  { slug: 'aivaco', name: 'AiVACO', color: '#7B5BD6', domain: 'outreach.aivaco.com', contacts: 1240 },
-  { slug: 'escapaholics', name: 'Escapaholics', color: '#E0703C', domain: 'hello.escapaholics.com', contacts: 1600 },
-  { slug: 'triark', name: 'Triark', color: '#C2477E', domain: 'mail.triark.io', contacts: 700 },
-  { slug: 'pqp', name: 'PQP Group', color: '#5E8A3A', domain: 'news.pqpgroup.com', contacts: 900 },
-  { slug: 'nxt', name: 'NXT', color: '#4A5568', domain: 'team.nxt.ai', contacts: 500 },
+  { slug: 'gempro', name: 'Gempro', color: '#3B6FD8', domain: 'mail.gempro.co.uk', contacts: 1400, industry: 'Professional services', website: 'https://gempro.co.uk', employees: '51-200', city: 'London', postcode: 'EC2A 4NE' },
+  { slug: 'aivaco', name: 'AiVACO', color: '#7B5BD6', domain: 'outreach.aivaco.com', contacts: 1240, industry: 'Software & SaaS', website: 'https://aivaco.com', employees: '11-50', city: 'Manchester', postcode: 'M1 3HU' },
+  { slug: 'escapaholics', name: 'Escapaholics', color: '#E0703C', domain: 'hello.escapaholics.com', contacts: 1600, industry: 'Leisure & travel', website: 'https://escapaholics.com', employees: '11-50', city: 'Bristol', postcode: 'BS1 4DJ' },
+  { slug: 'triark', name: 'Triark', color: '#C2477E', domain: 'mail.triark.io', contacts: 700, industry: 'IT services', website: 'https://triark.io', employees: '1-10', city: 'Leeds', postcode: 'LS1 4AP' },
+  { slug: 'pqp', name: 'PQP Group', color: '#5E8A3A', domain: 'news.pqpgroup.com', contacts: 900, industry: 'Wholesale', website: 'https://pqpgroup.com', employees: '201-500', city: 'Birmingham', postcode: 'B3 2HJ' },
+  { slug: 'nxt', name: 'NXT', color: '#4A5568', domain: 'team.nxt.ai', contacts: 500, industry: 'Software & SaaS', website: 'https://nxt.ai', employees: '1-10', city: 'Cambridge', postcode: 'CB2 1TN' },
 ] as const;
 
 const CAMPAIGNS: Record<string, { name: string; status: string; links: [string, string][] }[]> = {
@@ -89,13 +91,17 @@ export async function seed(
   for (const [bi, b] of BUSINESSES.entries()) {
     const orgId = randomUUID();
     orgIds[b.slug] = orgId;
-    await run.query(
-      `INSERT INTO organizations (id, group_id, slug, name, color, open_tracking_enabled) VALUES ($1,$2,$3,$4,$5,true)`,
-      [orgId, groupId, b.slug, b.name, b.color],
-    );
-    if (b.slug === 'aivaco' || b.slug === 'gempro') {
-      await run.query(`INSERT INTO memberships (user_id, organization_id, role) VALUES ($1, $2, 'analyst')`, [bizUserId, orgId]);
-    }
+    // Same code path as the onboarding wizard: profile, settings, prebuilt workflows, website form, team.
+    await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) => createBusiness(tx, {
+      id: orgId, groupId, createdBy: adminId, slug: b.slug, name: b.name, color: b.color, timezone: 'Europe/London',
+      compliance: { openTracking: true },
+      profile: {
+        industry: b.industry, website: b.website, employeeRange: b.employees, country: 'GB', currency: 'GBP',
+        legalName: `${b.name} Ltd`, addressLine1: `${10 + bi} Example Street`, city: b.city, postalCode: b.postcode,
+        senderName: `${b.name} team`, replyTo: `hello@${b.domain}`,
+      },
+      members: b.slug === 'aivaco' || b.slug === 'gempro' ? [{ userId: bizUserId, role: 'analyst' }] : [],
+    }));
 
     const domainId = randomUUID();
     const tri = b.slug === 'triark';
@@ -154,10 +160,12 @@ export async function seed(
       [orgId, 'Jonathan', 'jonathan@example.com'],
       [orgId, 'Priya (sales desk)', 'sales-desk@example.com'],
     ]);
-    await run.query(`INSERT INTO inbound_forms (organization_id, name, public_key, recipient_type) VALUES ($1, $2, $3, 'corporate')`,
-      [orgId, 'Website contact form', randomBytes(18).toString('base64url')]);
     await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) =>
       backfillLeads(tx, orgId, CURRENT_RULESET.version, { appOrigin: 'http://localhost:3000' }, false));
+    // The demo businesses are already set up, except NXT, which shows the onboarding checklist.
+    if (b.slug !== 'nxt') {
+      await run.query(`UPDATE organizations SET onboarding_completed_at = now(), workflows_reviewed_at = now() WHERE id = $1`, [orgId]);
+    }
   }
   return { groupId, adminEmail: 'admin@signal.test', businessUserEmail: 'sam@signal.test' };
 }

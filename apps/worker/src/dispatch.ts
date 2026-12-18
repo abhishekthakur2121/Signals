@@ -1,5 +1,5 @@
 import {
-  cancelEnrollmentsForContact, checkEligibility, completeFinishedCampaigns, deferOutsideSendWindow, emailHash, enrollAfterSend, rebuildCampaignRollups, remindIdleLeads,
+  cancelEnrollmentsForContact, checkEligibility, completeFinishedCampaigns, deferOutsideSendWindow, emailHash, enrollAfterSend, formatPostalAddress, rebuildCampaignRollups, remindIdleLeads,
   rowsOf, runDueEnrollments, withTenant, type CrmEnv, type Db, type TenantContext, type Tx,
 } from '@signal/db';
 import { CURRENT_RULESET, signToken } from '@signal/engagement';
@@ -60,6 +60,8 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
         AND (m.scheduled_for IS NULL OR m.scheduled_for <= ${now})
         AND (m.campaign_id IS NULL OR cp.status = 'sending')
         AND (mb.status IS DISTINCT FROM 'paused')   -- paused (or auto-paused) mailbox: wait, do not block
+        -- archived business: nothing is sent; its queue waits (archiving already paused its campaigns)
+        AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = m.organization_id AND o.archived_at IS NOT NULL)
       ORDER BY COALESCE(m.scheduled_for, m.created_at), m.id
       LIMIT ${env.batch}
       FOR UPDATE OF m SKIP LOCKED`));
@@ -74,6 +76,7 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
       if (!ok.ok) {
         if (ok.reason === 'daily_limit_reached') { gate.close(mb); stats.deferred++; continue; }
         if (ok.reason === 'campaign_not_active' && ok.detail === 'paused') { stats.deferred++; continue; }
+        if (ok.reason === 'business_archived') { stats.deferred++; continue; }
         await tx.execute(sql`
           UPDATE messages SET status = 'blocked', blocked_reason = ${ok.detail ? `${ok.reason}: ${ok.detail}` : ok.reason}
           WHERE id = ${r.id}`);
@@ -105,6 +108,8 @@ interface MsgRow {
   t_subject: string | null; t_format: 'multipart' | 'text' | 'html' | null; t_text: string | null; t_html: string | null;
   mb_address: string; mb_name: string; smtp_ref: string | null; campaign_id: string | null;
   parent_subject: string | null; parent_header: string | null; open_on: boolean;
+  legal_name: string | null; address_line1: string | null; address_line2: string | null; city: string | null;
+  region: string | null; postal_code: string | null; country: string | null;
 }
 
 async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEnv, token: string): Promise<'sent' | 'blocked' | 'failed' | 'deferred'> {
@@ -114,11 +119,13 @@ async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEn
              c.email, c.first_name, c.last_name, c.company,
              COALESCE(cp.subject_variants[m.ab_variant + 1], t.subject) AS t_subject, t.format AS t_format, t.text_body AS t_text, t.html_body AS t_html,
              mb.address AS mb_address, mb.display_name AS mb_name, mb.smtp_ref,
-             p.subject AS parent_subject, p.message_id_header AS parent_header, o.open_tracking_enabled AS open_on
+             p.subject AS parent_subject, p.message_id_header AS parent_header, o.open_tracking_enabled AS open_on,
+             bp.legal_name, bp.address_line1, bp.address_line2, bp.city, bp.region, bp.postal_code, bp.country
       FROM messages m
       JOIN contacts c ON c.organization_id = m.organization_id AND c.id = m.contact_id
       JOIN mailboxes mb ON mb.organization_id = m.organization_id AND mb.id = m.mailbox_id
       JOIN organizations o ON o.id = m.organization_id
+      LEFT JOIN business_profiles bp ON bp.organization_id = m.organization_id
       LEFT JOIN campaigns cp ON cp.organization_id = m.organization_id AND cp.id = m.campaign_id
       LEFT JOIN templates t ON t.organization_id = cp.organization_id AND t.id = cp.template_id
       LEFT JOIN messages p ON p.organization_id = m.organization_id AND p.id = m.parent_message_id
@@ -147,6 +154,11 @@ async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEn
     clickUrl: (l) => `${track}/c/${tok('c', l)}`,
     unsubscribeUrl: `${track}/u/${tok('u')}`,
     openPixelUrl: m.open_on ? `${track}/o/${tok('o')}.gif` : null,
+    // Sender identification (legal name and postal address) from the business profile.
+    footerAddress: formatPostalAddress({
+      legalName: m.legal_name, addressLine1: m.address_line1, addressLine2: m.address_line2, city: m.city,
+      region: m.region, postalCode: m.postal_code, country: m.country ?? 'GB',
+    }),
   });
 
   const result = env.mailer.allowed(m.email)
@@ -227,7 +239,7 @@ export async function sendNotifications(db: Db, orgId: string, env: DispatchEnv,
                (SELECT address FROM mailboxes WHERE organization_id = n.organization_id AND status = 'active' ORDER BY created_at LIMIT 1) AS from_addr,
                (SELECT smtp_ref FROM mailboxes WHERE organization_id = n.organization_id AND status = 'active' ORDER BY created_at LIMIT 1) AS smtp_ref
         FROM notifications n JOIN organizations o ON o.id = n.organization_id
-        WHERE n.organization_id = ${orgId} AND n.status = 'queued'
+        WHERE n.organization_id = ${orgId} AND n.status = 'queued' AND o.archived_at IS NULL
         ORDER BY n.created_at LIMIT 1 FOR UPDATE OF n SKIP LOCKED`));
       if (!row) return null;
       if (!env.mailer.allowed(row.to_email)) {
@@ -258,8 +270,11 @@ export async function sendNotifications(db: Db, orgId: string, env: DispatchEnv,
 /** Timed workflows, owner reminders and campaign completion for one business. */
 export async function runAutomations(db: Db, orgId: string, crm: CrmEnv) {
   return withTenant(db, system(orgId), async (tx) => {
-    const wf = await runDueEnrollments(tx, orgId, CURRENT_RULESET.version);
-    const reminded = await remindIdleLeads(tx, orgId, crm);
+    // Archived businesses send nothing: no timed follow-ups and no owner reminders (reports still update).
+    const [o] = rowsOf<{ archived: boolean }>(await tx.execute(sql`SELECT archived_at IS NOT NULL AS archived FROM organizations WHERE id = ${orgId}`));
+    const active = !o?.archived;
+    const wf = active ? await runDueEnrollments(tx, orgId, CURRENT_RULESET.version) : { queued: 0, skipped: 0 };
+    const reminded = active ? await remindIdleLeads(tx, orgId, crm) : 0;
     const completed = await completeFinishedCampaigns(tx, orgId);
     // Keep campaign reports current: rebuild the summary rows of campaigns that are still live,
     // finished recently, or had tracking activity in the last two days.

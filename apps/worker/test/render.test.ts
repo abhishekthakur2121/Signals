@@ -45,6 +45,16 @@ describe('renderEmail', () => {
     expect(r.html).toContain('https://t.test/o/X.gif');
   });
 
+  it("names the sender with the business's legal name and postal address when it is set", () => {
+    const addr = 'PQP Group Ltd, 1 High St, Leeds, LS1 4AP, United Kingdom';
+    const r = renderEmail({ ...base, format: 'multipart', text: 'Hello', html: '<p>Hello</p>', footerAddress: addr });
+    expect(r.text).toContain(`--\n${addr}\nDon't want these emails?`);
+    expect(r.html).toContain(`${addr}<br>Don't want these emails?`);
+    const evil = renderEmail({ ...base, format: 'html', text: null, html: '<p>x</p>', footerAddress: '<script>x</script> Ltd' });
+    expect(evil.html).toContain('&lt;script&gt;x&lt;/script&gt; Ltd');
+    expect(renderEmail({ ...base, format: 'text', text: 'x', html: null }).text).toMatch(/--\nDon't want these emails\?/);
+  });
+
   it('subject lines cannot inject headers', () => {
     const r = renderEmail({ ...base, subject: 'Hi {{first_name}}', contact: { ...contact, first_name: 'Pat\r\nBcc: x@y.z' }, format: 'text', text: 'x', html: null });
     expect(r.subject).not.toMatch(/[\r\n]/);

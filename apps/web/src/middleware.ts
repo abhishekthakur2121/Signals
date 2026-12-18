@@ -33,6 +33,8 @@ export function middleware(req: NextRequest) {
   const headers = new Headers(req.headers);
   headers.set('x-nonce', nonce);
   headers.set('x-request-id', requestId);
+  // Lets a page rebuild its own URL (used to redirect a renamed business's old links).
+  headers.set('x-pathname', req.nextUrl.pathname);
   headers.set('Content-Security-Policy', csp);
 
   const { pathname } = req.nextUrl;
