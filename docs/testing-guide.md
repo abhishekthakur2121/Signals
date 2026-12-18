@@ -156,6 +156,17 @@ Spam protection:
 
 ---
 
+## 5b. Deliverability
+
+Open **Deliverability**.
+
+- **Domain health.** Select **Check now** to look up SPF, DKIM, DMARC and MX for each sending domain. Each check shows pass, warn or fail and what to change. Set the DKIM selector and your provider's SPF include on the domain if they are not Google, Microsoft or SES. The worker re-checks every domain once a day (`DNS_CHECK_HOURS`).
+- **Warm-up.** Under a mailbox, open **Warm-up settings**: start date, day-1 volume (e.g. 20), daily growth (e.g. 20%) and target. Today's limit is the lower of the daily limit and the ramp; the **Mailboxes** page shows it too.
+- **Auto-pause** is on by default: after 50 emails, a campaign (or a mailbox, over the last 7 days) is paused if hard bounces pass 5%, spam complaints pass 0.3% or unsubscribes pass 2%. An alert appears on the page and the owners and admins get an email (in the Test inbox in test mode). After fixing the cause, resume it; only new sends count from then on. Change the limits under **Safety settings**.
+- **Send windows and A/B tests** are options on **Campaigns → New campaign**. A send window (e.g. Mon–Fri 09:00–17:00) uses each contact's time zone (CSV column `timezone`, e.g. `America/New_York`), or the business time zone. A/B tests split recipients evenly between 2–4 subject lines; with auto-winner, only the test portion is sent first and the rest get the subject with the best genuine-click rate after the wait. Results are on the campaign report.
+
+---
+
 ## 6. Send real email (free tiers)
 
 Only do this once the flow above works. Add these lines to `apps/web/.env.local` and restart `npm run stack`.
@@ -224,3 +235,66 @@ The worker checks every 2 minutes. It opens the mailbox read-only and only looks
 - **Opens are a weak signal.** Apple Mail and corporate scanners load images automatically. Open tracking is off by default and opens only ever add 5 points.
 - **Throughput.** The local stack runs one worker without Redis, which is enough for testing. Set `REDIS_URL` for production queues.
 - **What test mode affects.** Test mode (`EMAIL_MODE=capture`) affects sending only. Tracking, scoring, workflows and lead assignment all behave exactly as they would live.
+
+---
+
+## 8. Team and security
+
+Everything here is under **Settings** (Users, Security, API keys, Webhooks) and **Audit logs**. Owners,
+admins and group admins can manage them; every change is written to the audit log.
+
+### Invite a user
+
+1. **Settings → Users → Invite someone.** Enter an address and a role.
+2. Open **Test inbox**: the invitation email appears within about 10 seconds.
+3. Open its link in a private window, choose a name and a password (12+ characters), then sign in.
+
+The link works once and expires after 72 hours. On the Users page you can change roles, deactivate
+someone (this signs them out everywhere) and reactivate them. The last active owner of a business cannot
+be demoted or deactivated, and only owners or group admins can grant or remove the owner role.
+
+### Two-factor login
+
+1. User menu (top right) → **Two-factor login → Set up**. Scan the QR code with an authenticator app
+   (or type the key), enter the 6-digit code, and save the 10 recovery codes shown.
+2. Sign out and in again: after the password Signal asks for the code. A recovery code works instead, once.
+3. **Settings → Security → Require two-factor login** makes it compulsory for everyone who can open that
+   business: people without it are sent to set it up before they can do anything else.
+
+Five wrong codes lock the account for 15 minutes, like wrong passwords.
+
+### API keys
+
+**Settings → API keys → Create key**, then copy the key (it is shown once):
+
+```powershell
+curl.exe -H "Authorization: Bearer sig_..." http://localhost:3000/api/v1/leads
+curl.exe -H "Authorization: Bearer sig_..." http://localhost:3000/api/v1/contacts
+curl.exe -X POST -H "Authorization: Bearer sig_..." -H "Content-Type: application/json" `
+  -d '{\"email\":\"sam@company.test\",\"recipient_type\":\"corporate\",\"lawful_basis\":\"legitimate_interests\"}' `
+  http://localhost:3000/api/v1/contacts
+```
+
+Read keys can list; read-and-write keys can also add contacts. Each key is limited to
+`API_RATE_LIMIT_PER_MINUTE` requests a minute (default 120).
+
+### Webhooks
+
+1. Start a tiny local receiver that prints what it gets:
+
+   ```powershell
+   node -e "require('http').createServer((q,s)=>{let b='';q.on('data',c=>b+=c);q.on('end',()=>{console.log(q.headers['x-signal-signature'],b);s.end()})}).listen(4000)"
+   ```
+
+2. **Settings → Webhooks → Add endpoint** with `http://localhost:4000/hook` (the local stack allows
+   localhost; production allows only public `https://` addresses) and pick the events.
+3. **Send test event**, then open **Delivery log** to see the response code. Real events (a new lead,
+   a hot lead, an assignment, a reply, an unsubscribe, a website form) are sent the same way.
+
+Requests carry `X-Signal-Signature: t=<time>,v1=<HMAC-SHA256>`; the Webhooks page shows how to check it.
+Failed deliveries are retried up to 8 times with growing gaps.
+
+### Audit log
+
+**Audit logs** lists every recorded action, newest first, with filters for person, action, dates and text.
+**Export CSV** needs the export permission, and the export itself is recorded.

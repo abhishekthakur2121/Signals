@@ -1,11 +1,12 @@
 import { redirect } from 'next/navigation';
-import { getActor } from '@/lib/auth/actor';
+import { getActorForMfaSetup } from '@/lib/auth/actor';
 import { LoginForm } from './form';
 
 export const metadata = { title: 'Sign in · Signal' };
 
-export default async function LoginPage() {
-  if (await getActor()) redirect('/');
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ expired?: string; invited?: string }> }) {
+  if (await getActorForMfaSetup()) redirect('/');
+  const sp = await searchParams;
   return (
     <div className="login-wrap">
       <div className="login">
@@ -16,6 +17,8 @@ export default async function LoginPage() {
         <div className="card" style={{ padding: 20 }}>
           <h1 style={{ fontSize: 18, margin: '0 0 4px' }}>Sign in</h1>
           <p className="faint" style={{ margin: '0 0 16px', fontSize: 12 }}>Internal platform. Access is logged.</p>
+          {sp.expired && <p className="err" role="status" style={{ margin: '0 0 12px' }}>Your sign-in expired or had too many wrong codes. Sign in again.</p>}
+          {sp.invited && <p role="status" style={{ margin: '0 0 12px', fontSize: 12 }}>Your access is ready. Sign in with your email and password.</p>}
           <LoginForm />
         </div>
       </div>
