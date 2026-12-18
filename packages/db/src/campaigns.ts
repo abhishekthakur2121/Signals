@@ -88,6 +88,9 @@ export async function startCampaign(tx: Tx, a: {
     WHERE cp.organization_id = ${a.orgId} AND cp.id = ${a.campaignId}
     FOR UPDATE OF cp`));
   if (!cp) return { error: 'Campaign not found' };
+  const [org] = rowsOf<{ archived: boolean }>(await tx.execute(sql`
+    SELECT archived_at IS NOT NULL AS archived FROM organizations WHERE id = ${a.orgId}`));
+  if (org?.archived) return { error: 'This business is archived. Unarchive it before sending.' };
   if (cp.status !== 'draft') return { error: 'Only draft campaigns can be started' };
   if (!cp.template_id) return { error: 'Choose a template first' };
   if (!cp.mailbox_id || !cp.address) return { error: 'Choose a sending mailbox first' };

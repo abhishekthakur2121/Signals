@@ -40,6 +40,13 @@ export const organizations = pgTable('organizations', {
   /** 0009: every member must use two-factor login to open this business. */
   requireMfa: boolean('require_mfa').notNull().default(false),
   createdAt: ts('created_at').notNull().defaultNow(),
+  /** 0012: who created it in the app (null for seeded/legacy businesses). */
+  createdBy: uuid('created_by'),
+  /** 0012: archived businesses do not send and are hidden from switchers; their data is kept. */
+  archivedAt: ts('archived_at'),
+  archivedBy: uuid('archived_by'),
+  onboardingCompletedAt: ts('onboarding_completed_at'),
+  workflowsReviewedAt: ts('workflows_reviewed_at'),
 });
 
 export type GroupRole = 'group_admin' | 'group_analyst';
@@ -215,6 +222,43 @@ export const deliverabilitySettings = pgTable('deliverability_settings', {
   rollingDays: integer('rolling_days').notNull().default(7),
   alertEmail: text('alert_email'),
   updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+/** Company profile per business (0012). The default time zone is deliverabilitySettings.timezone. */
+export const businessProfiles = pgTable('business_profiles', {
+  organizationId: uuid('organization_id').primaryKey(),
+  initials: text('initials'),
+  logo: bytea('logo'),
+  logoType: text('logo_type').$type<'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'>(),
+  logoUpdatedAt: ts('logo_updated_at'),
+  website: text('website'),
+  industry: text('industry'),
+  description: text('description'),
+  employeeRange: text('employee_range'),
+  foundedYear: integer('founded_year'),
+  phone: text('phone'),
+  linkedinUrl: text('linkedin_url'),
+  currency: text('currency').notNull().default('GBP'),
+  country: text('country').notNull().default('GB'),
+  legalName: text('legal_name'),
+  companyNumber: text('company_number'),
+  addressLine1: text('address_line1'),
+  addressLine2: text('address_line2'),
+  city: text('city'),
+  region: text('region'),
+  postalCode: text('postal_code'),
+  senderName: text('sender_name'),
+  replyTo: text('reply_to'),
+  signature: text('signature'),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+  updatedBy: uuid('updated_by'),
+});
+
+/** Old slug -> business, so links keep working after a slug change (0012). */
+export const businessSlugRedirects = pgTable('business_slug_redirects', {
+  oldSlug: text('old_slug').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  createdAt: ts('created_at').notNull().defaultNow(),
 });
 
 export const templates = pgTable('templates', {

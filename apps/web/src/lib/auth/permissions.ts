@@ -30,6 +30,25 @@ export function can(actor: Pick<Actor, 'groupRole' | 'roles' | 'orgIds'>, orgId:
   return !!role && (ORG_ROLE_PERMS[role]?.includes(perm) ?? false);
 }
 
+/** Create businesses (onboarding wizard): group admins only. The database enforces this too. */
+export function canCreateBusiness(actor: Pick<Actor, 'groupRole'>): boolean {
+  return actor.groupRole === 'group_admin';
+}
+
+/** Edit a business's profile and settings: its owners and admins, and group admins (all businesses). */
+export function canEditBusiness(actor: Pick<Actor, 'groupRole' | 'roles' | 'orgIds'>, orgId: string): boolean {
+  if (!actor.orgIds.includes(orgId)) return false;
+  if (actor.groupRole === 'group_admin') return true;
+  const role = actor.roles[orgId];
+  return role === 'owner' || role === 'admin';
+}
+
+/** Archive or unarchive a business: its owners and group admins. */
+export function canArchiveBusiness(actor: Pick<Actor, 'groupRole' | 'roles' | 'orgIds'>, orgId: string): boolean {
+  if (!actor.orgIds.includes(orgId)) return false;
+  return actor.groupRole === 'group_admin' || actor.roles[orgId] === 'owner';
+}
+
 export type Scope =
   | { kind: 'group'; orgIds: string[]; businesses: BusinessRef[] }
   | { kind: 'org'; org: BusinessRef; orgIds: [string] }
@@ -42,8 +61,9 @@ export function resolveScope(actor: Pick<Actor, 'groupRole' | 'orgIds' | 'direct
     if (!actor.groupRole) return { kind: 'not_found' };
     return {
       kind: 'group',
-      orgIds: [...actor.orgIds],
-      businesses: actor.directory.filter((b) => actor.orgIds.includes(b.id)),
+      // Archived businesses are left out of the consolidated group view (their data is kept).
+      orgIds: actor.orgIds.filter((id) => !actor.directory.find((b) => b.id === id)?.archived),
+      businesses: actor.directory.filter((b) => actor.orgIds.includes(b.id) && !b.archived),
     };
   }
   const org = actor.directory.find((b) => b.slug === biz);
@@ -55,5 +75,5 @@ export function resolveScope(actor: Pick<Actor, 'groupRole' | 'orgIds' | 'direct
 /** Default landing scope: group view for group roles, otherwise the first accessible business. */
 export function defaultBiz(actor: Pick<Actor, 'groupRole' | 'orgIds' | 'directory'>): string | null {
   if (actor.groupRole) return 'all';
-  return actor.directory.find((b) => actor.orgIds.includes(b.id))?.slug ?? null;
+  return actor.directory.find((b) => actor.orgIds.includes(b.id) && !b.archived)?.slug ?? null;
 }

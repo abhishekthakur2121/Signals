@@ -8,11 +8,15 @@ import { loadScope, roleLabel } from '@/lib/scope';
 export default async function BizLayout({ children, params }: { children: ReactNode; params: Promise<{ biz: string }> }) {
   const { biz } = await params;
   const { actor, scope } = await loadScope(biz);
-  const allCtx = tenantContext(actor, actor.orgIds);
+  // Alerts and quick search cover the businesses that are not archived.
+  const allCtx = tenantContext(actor, actor.orgIds.filter((id) => !actor.directory.find((b) => b.id === id)?.archived));
   const [alerts, campaigns] = await Promise.all([getOpenAlerts(allCtx), listCampaignNames(allCtx)]);
   const slugOf = (id: string) => actor.directory.find((b) => b.id === id)?.slug ?? 'all';
   const color = (id: string) => actor.directory.find((b) => b.id === id)?.color ?? '#888';
-  const businesses = actor.directory.map((b) => ({ ...b, allowed: actor.orgIds.includes(b.id) }));
+  const businesses = actor.directory.map((b) => ({
+    id: b.id, slug: b.slug, name: b.name, color: b.color, allowed: actor.orgIds.includes(b.id), archived: !!b.archived,
+    initials: b.initials ?? null, logo: b.logoVersion ? `/api/businesses/${b.id}/logo?v=${b.logoVersion}` : null,
+  }));
   const context = scope.kind === 'group' ? null : { name: scope.org.name, color: scope.org.color };
 
   return (

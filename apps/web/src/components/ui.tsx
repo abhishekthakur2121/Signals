@@ -197,6 +197,21 @@ export function BizDot({ color, s = 8 }: { color: string; s?: number }) {
   return <span className="dot" style={{ background: color, width: s, height: s }} />;
 }
 
+/** A business's brand mark: its uploaded logo, else its initials on its brand colour. */
+export function BizMark({ b, s = 20 }: { b: { name: string; color: string; initials?: string | null; logo?: string | null }; s?: number }) {
+  const initials = (b.initials || b.name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2) || '?').toUpperCase();
+  if (b.logo) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img className="bizmark" src={b.logo} alt="" width={s} height={s} style={{ width: s, height: s, borderRadius: Math.round(s / 4) }} />;
+  }
+  return (
+    <span className="bizmark" aria-hidden="true"
+      style={{ width: s, height: s, borderRadius: Math.round(s / 4), background: b.color, fontSize: Math.max(8, Math.round(s * (initials.length > 2 ? 0.34 : 0.42))) }}>
+      {initials}
+    </span>
+  );
+}
+
 export function StatusPill({ s }: { s: string }) {
   const cls = s === 'pass' ? 'ok' : s === 'fail' ? 'fail' : 'warn';
   const icon: IconName = s === 'pass' ? 'check' : s === 'fail' ? 'x' : 'alert';

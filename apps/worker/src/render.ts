@@ -2,7 +2,8 @@ import { decodeAmp } from '@signal/db';
 
 /**
  * Builds the email that is actually sent: personalisation, tracked links, the hidden bot-trap
- * link, the unsubscribe footer and the RFC 8058 one-click unsubscribe headers.
+ * link, the footer (sender's postal address and unsubscribe link) and the RFC 8058 one-click
+ * unsubscribe headers.
  * Pure function: no I/O, so every rule here is unit-tested.
  */
 
@@ -29,6 +30,11 @@ export interface RenderInput {
   unsubscribeUrl: string;
   /** Open pixel URL, only when the business has switched open tracking on. */
   openPixelUrl: string | null;
+  /**
+   * Sender identification for the footer: legal name and postal address from the business
+   * profile (PECR / CAN-SPAM). Omitted until the business has filled it in.
+   */
+  footerAddress?: string | null;
 }
 export interface Rendered {
   subject: string;
@@ -103,7 +109,7 @@ export function renderEmail(r: RenderInput): Rendered {
   let text: string | null = null;
   if (r.format !== 'html' && r.text) {
     text = personalise(rewriteText(r.text, map, r.clickUrl), r.contact, r.senderName, false);
-    text += `\n\n--\nDon't want these emails? Unsubscribe: ${r.unsubscribeUrl}`;
+    text += `\n\n--\n${r.footerAddress ? `${r.footerAddress.replace(/[\r\n]+/g, ' ')}\n` : ''}Don't want these emails? Unsubscribe: ${r.unsubscribeUrl}`;
   }
 
   let html: string | null = null;
@@ -111,7 +117,8 @@ export function renderEmail(r: RenderInput): Rendered {
     const source = (r.format !== 'text' ? r.html : null) ?? (r.text ? textToHtml(r.text) : null);
     if (source) {
       html = personalise(rewriteHtml(source, map, r.clickUrl), r.contact, r.senderName, true);
-      let tail = `<p style="font:12px/1.5 Arial,sans-serif;color:#8a8a8a;margin-top:28px">Don't want these emails? <a href="${escHtml(r.unsubscribeUrl)}" style="color:#8a8a8a">Unsubscribe</a></p>`;
+      const sender = r.footerAddress ? `${escHtml(r.footerAddress)}<br>` : '';
+      let tail = `<p style="font:12px/1.5 Arial,sans-serif;color:#8a8a8a;margin-top:28px">${sender}Don't want these emails? <a href="${escHtml(r.unsubscribeUrl)}" style="color:#8a8a8a">Unsubscribe</a></p>`;
       if (trap) tail += honeypotAnchor(r.clickUrl(trap.id));
       if (r.openPixelUrl) tail += `<img src="${escHtml(r.openPixelUrl)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">`;
       html = appendToBody(html, tail);

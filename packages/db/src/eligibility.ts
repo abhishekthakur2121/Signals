@@ -14,6 +14,7 @@ export type EligibilityResult =
         | 'suppressed'
         | 'no_lawful_basis'
         | 'recipient_type_unknown'
+        | 'business_archived'
         | 'campaign_not_active'
         | 'mailbox_not_active'
         | 'daily_limit_reached';
@@ -36,6 +37,7 @@ interface Row {
   warmup_target: number | null;
   group_id: string;
   organization_id: string;
+  archived: boolean;
 }
 
 /**
@@ -48,7 +50,7 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
     SELECT m.status, c.status AS contact_status, c.email, c.recipient_type, c.lawful_basis,
            cp.status AS campaign_status, m.mailbox_id, mb.status AS mailbox_status, mb.daily_limit,
            mb.warmup_start_date::text AS warmup_start_date, mb.warmup_start_volume, mb.warmup_growth_pct, mb.warmup_target,
-           o.group_id, m.organization_id
+           o.group_id, m.organization_id, o.archived_at IS NOT NULL AS archived
     FROM messages m
     JOIN contacts c ON c.organization_id = m.organization_id AND c.id = m.contact_id
     JOIN organizations o ON o.id = m.organization_id
@@ -60,6 +62,8 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
   const r = rows[0];
   if (!r) return { ok: false, reason: 'message_not_found' };
   if (r.status !== 'queued' && r.status !== 'unknown') return { ok: false, reason: 'already_processed' };
+  // Archived businesses never send (the worker also skips them); the message waits, it is not blocked.
+  if (r.archived) return { ok: false, reason: 'business_archived' };
   if (r.contact_status !== 'active') return { ok: false, reason: 'contact_status', detail: r.contact_status };
 
   const hash = emailHash(r.email);
