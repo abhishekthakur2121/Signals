@@ -5,6 +5,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { buildContext, classify, CURRENT_RULESET, type TrackedEvent } from '@signal/engagement';
 import { backfillLeads } from './crm';
+import { createSavedReport, createSchedule, type ReportConfig } from './reports';
 import { rebuildCampaignRollups } from './rollups';
 import { insertMany } from './runners';
 import type { SqlRunner } from './migrate';
@@ -143,6 +144,14 @@ export async function seed(
     }
     await insertMany(run, 'contacts', ['id', 'organization_id', 'email', 'email_normalized', 'first_name', 'last_name',
       'company', 'recipient_type', 'lawful_basis', 'source', 'collected_at', 'privacy_notice_version'], contactRows);
+    // Demo segments for the reports (tags and recipient time zones), assigned deterministically.
+    await run.query(
+      `WITH n AS (SELECT id, row_number() OVER (ORDER BY email) AS rn FROM contacts WHERE organization_id = $1)
+       UPDATE contacts c SET
+         tags = CASE WHEN n.rn % 5 = 0 THEN ARRAY['pharmacy'] WHEN n.rn % 7 = 0 THEN ARRAY['clinic', 'vip']
+                     WHEN n.rn % 3 = 0 THEN ARRAY['retail'] ELSE '{}'::text[] END,
+         timezone = CASE n.rn % 6 WHEN 0 THEN 'America/New_York' WHEN 1 THEN 'Europe/Berlin' WHEN 2 THEN 'Asia/Dubai' ELSE NULL END
+       FROM n WHERE c.id = n.id`, [orgId]);
 
     for (const c of CAMPAIGNS[b.slug] ?? []) {
       await seedCampaign({ run, db, rnd, pick, now, groupId, orgId, domainId, mailboxId, templateId, adminId, contactIds, c });
@@ -159,6 +168,7 @@ export async function seed(
     await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) =>
       backfillLeads(tx, orgId, CURRENT_RULESET.version, { appOrigin: 'http://localhost:3000' }, false));
   }
+  await seedReports(db, groupId, orgIds, adminId, bizUserId, now);
   return { groupId, adminEmail: 'admin@signal.test', businessUserEmail: 'sam@signal.test' };
 }
 
@@ -297,4 +307,32 @@ async function seedCampaign(a: {
 
   await withTenant(a.db, { userId: null, groupId: a.groupId, orgIds: [orgId] }, (tx) =>
     rebuildCampaignRollups(tx, orgId, campaignId, CURRENT_RULESET.version));
+}
+
+/** Demo saved reports (two per business for Gempro and AiVACO, one for the group) and one weekly schedule. */
+async function seedReports(db: Db, groupId: string, orgIds: Record<string, string>, adminId: string, bizUserId: string, now: Date) {
+  const byCampaign: ReportConfig = {
+    metrics: ['sent', 'delivered', 'genuineClickRate', 'replyRate', 'bounceRate', 'botClicks'],
+    dimension: 'campaign', range: { preset: '30d' }, compare: true, filters: {},
+  };
+  const pharmacy: ReportConfig = {
+    metrics: ['sent', 'genuineClickRate', 'replyRate', 'unsubscribeRate', 'leads'],
+    dimension: 'week', range: { preset: '90d' }, compare: true, filters: { tag: 'pharmacy' },
+  };
+  for (const slug of ['gempro', 'aivaco']) {
+    const orgId = orgIds[slug]!;
+    await withTenant(db, { userId: adminId, groupId, orgIds: [orgId] }, async (tx) => {
+      const weekly = await createSavedReport(tx, { groupId, orgId, name: 'Campaign performance', description: 'Every campaign, genuine engagement only.', config: byCampaign, userId: adminId });
+      await createSavedReport(tx, { groupId, orgId, name: 'Pharmacy contacts by week', description: 'How the pharmacy segment engages over time.', config: pharmacy, userId: adminId });
+      if (slug === 'aivaco') {
+        await createSchedule(tx, { orgId, reportId: weekly, userId: adminId, frequency: 'weekly', weekday: 1, monthDay: 1, hour: 8,
+          timezone: 'Europe/London', recipients: [adminId, bizUserId], active: true }, now);
+      }
+    });
+  }
+  await withTenant(db, { userId: adminId, groupId, orgIds: Object.values(orgIds) }, (tx) => createSavedReport(tx, {
+    groupId, orgId: null, name: 'Businesses side by side', description: 'Group KPIs per business.',
+    config: { metrics: ['sent', 'genuineClickRate', 'replyRate', 'complaintRate', 'leads', 'won'], dimension: 'business', range: { preset: '30d' }, compare: true, filters: {} },
+    userId: adminId,
+  }));
 }
