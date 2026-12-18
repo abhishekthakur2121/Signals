@@ -5,6 +5,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { buildContext, classify, CURRENT_RULESET, type TrackedEvent } from '@signal/engagement';
 import { backfillLeads } from './crm';
+import { seedCustomWorkflowDemo } from './custom-workflows/seed-demo';
 import { rebuildCampaignRollups } from './rollups';
 import { insertMany } from './runners';
 import type { SqlRunner } from './migrate';
@@ -158,6 +159,8 @@ export async function seed(
       [orgId, 'Website contact form', randomBytes(18).toString('base64url')]);
     await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) =>
       backfillLeads(tx, orgId, CURRENT_RULESET.version, { appOrigin: 'http://localhost:3000' }, false));
+    // Custom workflows (Pharmacy nurture, Global nurture, ...) with ten days of simulated history.
+    await seedCustomWorkflowDemo(db, { groupId, orgId, slug: b.slug, adminId, now, rnd, rulesetVersion: CURRENT_RULESET.version });
   }
   return { groupId, adminEmail: 'admin@signal.test', businessUserEmail: 'sam@signal.test' };
 }

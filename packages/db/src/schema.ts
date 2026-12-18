@@ -258,7 +258,10 @@ export const campaigns = pgTable('campaigns', {
 export const links = pgTable('links', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: uuid('organization_id').notNull(),
-  campaignId: uuid('campaign_id').notNull(),
+  /** Null for links of custom workflow emails (0010), which belong to customWorkflowId instead. */
+  campaignId: uuid('campaign_id'),
+  customWorkflowId: uuid('custom_workflow_id'),
+  wfStepId: text('wf_step_id'),
   url: text('url').notNull(),
   label: text('label').notNull(),
   isHoneypot: boolean('is_honeypot').notNull().default(false),

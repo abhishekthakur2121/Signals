@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
-    "./log": "./src/log.ts"
+    "./log": "./src/log.ts",
+    "./workflow-graph": "./src/custom-workflows/graph.ts"
   },
   "scripts": {
     "migrate": "tsx src/cli/migrate.ts",

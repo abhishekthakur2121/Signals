@@ -8,7 +8,7 @@ import { db } from '@/lib/db';
 import { orgAction, str, UUID } from '@/lib/org';
 
 export async function toggleWorkflowAction(form: FormData) {
-  const a = await orgAction(form, 'manage', 'workflows');
+  const a = await orgAction(form, 'manage', 'workflows?tab=prebuilt');
   const id = str(form, 'workflow');
   if (!UUID.test(id)) redirect(`/b/${a.biz}/workflows`);
   await withTenant(db(), a.ctx, async (tx) => {
@@ -26,17 +26,17 @@ export async function toggleWorkflowAction(form: FormData) {
       await audit(tx, { groupId: a.actor.groupId, organizationId: a.org.id, actorUserId: a.actor.userId, action: 'workflow.toggle', entityType: 'workflow', entityId: id, metadata: { key: w.key, active: w.is_active }, ip: a.ip });
     }
   });
-  redirect(`/b/${a.biz}/workflows?done=toggle`);
+  redirect(`/b/${a.biz}/workflows?tab=prebuilt&done=toggle`);
 }
 
 export async function saveWorkflowAction(form: FormData) {
-  const a = await orgAction(form, 'manage', 'workflows');
+  const a = await orgAction(form, 'manage', 'workflows?tab=prebuilt');
   const id = str(form, 'workflow');
   if (!UUID.test(id)) redirect(`/b/${a.biz}/workflows`);
   const hoursRaw = form.get('hours');
   const hours = hoursRaw === null ? null : Math.round(Number(hoursRaw));
   const body = form.get('body') === null ? null : str(form, 'body', 5000);
-  if ((hours !== null && !(hours >= 1 && hours <= 24 * 60)) || (body !== null && body.length < 10)) redirect(`/b/${a.biz}/workflows?error=invalid`);
+  if ((hours !== null && !(hours >= 1 && hours <= 24 * 60)) || (body !== null && body.length < 10)) redirect(`/b/${a.biz}/workflows?tab=prebuilt&error=invalid`);
   await withTenant(db(), a.ctx, async (tx) => {
     const [w] = rowsOf<{ key: string; config: Record<string, unknown> }>(await tx.execute(sql`
       SELECT key, config FROM workflows WHERE organization_id = ${a.org.id} AND id = ${id} FOR UPDATE`));
@@ -48,5 +48,5 @@ export async function saveWorkflowAction(form: FormData) {
     await tx.execute(sql`UPDATE workflows SET config = ${JSON.stringify(cfg)}::jsonb WHERE id = ${id}`);
     await audit(tx, { groupId: a.actor.groupId, organizationId: a.org.id, actorUserId: a.actor.userId, action: 'workflow.settings', entityType: 'workflow', entityId: id, metadata: { key: w.key, hours }, ip: a.ip });
   });
-  redirect(`/b/${a.biz}/workflows?done=saved`);
+  redirect(`/b/${a.biz}/workflows?tab=prebuilt&done=saved`);
 }

@@ -16,7 +16,8 @@ export type EligibilityResult =
         | 'recipient_type_unknown'
         | 'campaign_not_active'
         | 'mailbox_not_active'
-        | 'daily_limit_reached';
+        | 'daily_limit_reached'
+        | 'workflow_not_active';
       detail?: string;
     };
 
@@ -36,6 +37,8 @@ interface Row {
   warmup_target: number | null;
   group_id: string;
   organization_id: string;
+  wf_status: string | null;
+  wf_enrollment_status: string | null;
 }
 
 /**
@@ -48,12 +51,14 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
     SELECT m.status, c.status AS contact_status, c.email, c.recipient_type, c.lawful_basis,
            cp.status AS campaign_status, m.mailbox_id, mb.status AS mailbox_status, mb.daily_limit,
            mb.warmup_start_date::text AS warmup_start_date, mb.warmup_start_volume, mb.warmup_growth_pct, mb.warmup_target,
-           o.group_id, m.organization_id
+           o.group_id, m.organization_id, cw.status AS wf_status, ce.status AS wf_enrollment_status
     FROM messages m
     JOIN contacts c ON c.organization_id = m.organization_id AND c.id = m.contact_id
     JOIN organizations o ON o.id = m.organization_id
     LEFT JOIN campaigns cp ON cp.organization_id = m.organization_id AND cp.id = m.campaign_id
     LEFT JOIN mailboxes mb ON mb.organization_id = m.organization_id AND mb.id = m.mailbox_id
+    LEFT JOIN custom_workflows cw ON cw.organization_id = m.organization_id AND cw.id = m.custom_workflow_id
+    LEFT JOIN custom_workflow_enrollments ce ON ce.organization_id = m.organization_id AND ce.id = m.wf_enrollment_id
     WHERE m.id = ${messageId}
     FOR UPDATE OF m
   `));
@@ -77,6 +82,13 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
   if (r.recipient_type === 'individual' && r.lawful_basis !== 'consent' && r.lawful_basis !== 'soft_opt_in') {
     return { ok: false, reason: 'no_lawful_basis', detail: 'individual subscribers need consent or soft opt-in' };
   }
+
+  // Custom workflow emails: the person must still be in the workflow (not unenrolled, exited or past
+  // the goal) and the workflow must be on. Paused = wait (the dispatcher defers it), archived = blocked.
+  if (r.wf_enrollment_status !== null && ['exited', 'goal_met', 'failed'].includes(r.wf_enrollment_status)) {
+    return { ok: false, reason: 'workflow_not_active', detail: `enrollment ${r.wf_enrollment_status}` };
+  }
+  if (r.wf_status !== null && r.wf_status !== 'active') return { ok: false, reason: 'workflow_not_active', detail: r.wf_status };
 
   if (r.campaign_status !== null && r.campaign_status !== 'sending') {
     return { ok: false, reason: 'campaign_not_active', detail: r.campaign_status };
