@@ -8,6 +8,7 @@ import {
 } from './jobs';
 import { startHealthServer, type WorkerHealthState } from './health';
 import { createMailer } from './mailer';
+import { runReportSchedules } from './reports';
 import { envInt } from './schedule';
 import { deliverWebhooks } from './webhooks';
 
@@ -157,6 +158,7 @@ const timers = [
     if (r.campaignsPaused || r.mailboxesPaused) log.warn('auto-paused sending', { campaigns: r.campaignsPaused, mailboxes: r.mailboxesPaused });
   })),
   every('dns', 3600_000, () => forEachOrg((o) => refreshDns(db, o, dnsEnv))),
+  every('reports', 5 * 60_000, () => forEachOrg((o) => runReportSchedules(db, o, crm.appOrigin))),
   every('retention', 24 * 3600_000, () => scrubNetworkData(db)),
   ...(IMAP_URL ? [every('replies', 120_000, () => pollImap(db, { url: IMAP_URL }, crm, (m) => log.info(m)))] : []),
 ];

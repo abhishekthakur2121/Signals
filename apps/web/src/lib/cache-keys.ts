@@ -29,6 +29,11 @@ export function campaignReportKey(s: CacheScope, campaignId: string): string[] {
   if (!UUID.test(campaignId)) throw new Error('Invalid campaign id');
   return ['campaign-report', scopeKey(s), campaignId];
 }
+/** Analytics & reports: one report computation (kind + its parameters, which hold only ids, dates and enums). */
+export function reportKey(s: CacheScope, kind: string, args: unknown): string[] {
+  if (!/^[a-z][a-z0-9-]{0,40}$/.test(kind)) throw new Error('Invalid report kind');
+  return ['report', scopeKey(s), kind, JSON.stringify(args)];
+}
 export const scopeTags = (s: CacheScope) => [...new Set(s.orgIds)].sort().map(bizTag);
 
 /** Seconds a report may be served from cache. REPORT_CACHE_SECONDS=0 turns caching off. */

@@ -558,3 +558,48 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   deliveredAt: ts('delivered_at'),
   createdAt: ts('created_at').notNull().defaultNow(),
 });
+
+// ───────────────────────── 0011: analytics & reports ─────────────────────────
+
+export const savedReports = pgTable('saved_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  groupId: uuid('group_id').notNull(),
+  /** null = group-level report (group admins and analysts only). */
+  organizationId: uuid('organization_id'),
+  name: text('name').notNull(),
+  description: text('description'),
+  config: jsonb('config').$type<Record<string, unknown>>().notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+export const reportSchedules = pgTable('report_schedules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  organizationId: uuid('organization_id').notNull(),
+  reportId: uuid('report_id').notNull(),
+  frequency: text('frequency').$type<'weekly' | 'monthly'>().notNull(),
+  weekday: smallint('weekday').notNull().default(1),
+  monthDay: smallint('month_day').notNull().default(1),
+  hour: smallint('hour').notNull().default(8),
+  timezone: text('timezone').notNull().default('Europe/London'),
+  recipients: uuid('recipients').array().notNull(),
+  active: boolean('active').notNull().default(true),
+  nextRunAt: ts('next_run_at').notNull(),
+  lastRunAt: ts('last_run_at'),
+  lastPeriod: text('last_period'),
+  lastError: text('last_error'),
+  createdBy: uuid('created_by'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+/** Indexes added by migrations/0011_reports.sql (justified there; test/reports.test.ts checks both agree). */
+export const REPORT_INDEXES = [
+  { table: 'messages', name: 'messages_org_created_idx' },
+  { table: 'leads', name: 'leads_org_created_idx' },
+  { table: 'leads', name: 'leads_org_assigned_idx' },
+  { table: 'lead_activities', name: 'lead_activities_org_kind_at_idx' },
+  { table: 'inbound_events', name: 'inbound_org_type_time_idx' },
+  { table: 'workflow_enrollments', name: 'workflow_enrollments_org_created_idx' },
+] as const;
