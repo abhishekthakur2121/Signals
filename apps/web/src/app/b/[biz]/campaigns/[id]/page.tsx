@@ -9,12 +9,14 @@ import { clientIp } from '@/lib/auth/request';
 import { db } from '@/lib/db';
 import { getCampaignReport, getRecipientEvents } from '@/lib/queries';
 import { loadDataScope, roleLabel } from '@/lib/scope';
+import { campaignControlAction } from '../actions';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fmtDate = (s: string | null) => (s ? new Date(s).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/London' }) : '—');
 
-export default async function CampaignReportPage({ params }: { params: Promise<{ biz: string; id: string }> }) {
+export default async function CampaignReportPage({ params, searchParams }: { params: Promise<{ biz: string; id: string }>; searchParams: Promise<{ done?: string; error?: string }> }) {
   const { biz, id } = await params;
+  const sp = await searchParams;
   if (!UUID.test(id)) notFound();
   const s = await loadDataScope(biz);
   if (!s) return null;
@@ -25,6 +27,7 @@ export default async function CampaignReportPage({ params }: { params: Promise<{
   const failed = t.hard + t.soft;
   const canRecipients = can(s.actor, c.orgId, 'view_recipients');
   const canExport = can(s.actor, c.orgId, 'export');
+  const canManage = can(s.actor, c.orgId, 'manage');
 
   let recipients = null;
   if (canRecipients) {
@@ -43,13 +46,29 @@ export default async function CampaignReportPage({ params }: { params: Promise<{
       <div className="ph">
         <div style={{ minWidth: 0 }}>
           <div className="crumb"><BizDot color={b.color} />{b.name}<Icon n="chevR" s={12} />Campaigns<Icon n="chevR" s={12} />Report</div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><h1>{c.name}</h1><span className="pill ok" style={{ textTransform: 'capitalize' }}>{c.status}</span></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><h1>{c.name}</h1><span className={`pill ${({ sending: 'ok', completed: 'ok', paused: 'warn', cancelled: 'fail' } as Record<string, string>)[c.status] ?? ''}`} style={{ textTransform: 'capitalize' }}>{c.status}</span></div>
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+          {canManage && (['sending', 'paused'].includes(c.status)) && (
+            <>
+              <form action={campaignControlAction}><input type="hidden" name="biz" value={biz} /><input type="hidden" name="campaign" value={c.id} />
+                <input type="hidden" name="move" value={c.status === 'sending' ? 'pause' : 'resume'} />
+                <button className={`btn ${c.status === 'paused' ? 'primary' : ''}`} type="submit">{c.status === 'sending' ? 'Pause sending' : 'Resume sending'}</button></form>
+              <details className="confirm-cancel" style={{ position: 'relative' }}>
+                <summary className="btn">Cancel campaign</summary>
+                <form action={campaignControlAction} className="card" style={{ position: 'absolute', right: 0, top: 38, zIndex: 5, padding: 12, width: 260 }}>
+                  <input type="hidden" name="biz" value={biz} /><input type="hidden" name="campaign" value={c.id} /><input type="hidden" name="move" value="cancel" />
+                  <p style={{ margin: '0 0 8px', fontSize: 13 }}>Unsent emails and waiting follow-ups are dropped. This cannot be undone.</p>
+                  <button className="btn danger" type="submit">Yes, cancel it</button></form>
+              </details>
+            </>
+          )}
           {canExport && <a className="btn" href={`/api/campaigns/${c.id}/export`} download><Icon n="download" s={14} />Export CSV</a>}
           <span className="btn" aria-disabled="true" title="PDF export is not built yet" style={{ opacity: 0.6 }}><Icon n="download" s={14} />PDF (not built yet)</span>
         </div>
       </div>
+      {sp.done && <div className="banner ok"><Icon n="check" s={14} /><span>{({ started: 'Campaign started. Emails go out in the background at the mailbox pace. In test mode they appear in the Test inbox.', paused: 'Sending paused. Nothing more goes out until you resume.', sending: 'Sending resumed.', cancelled: 'Campaign cancelled. Unsent emails were dropped.' } as Record<string, string>)[sp.done] ?? 'Done.'}</span></div>}
+      {sp.error === 'forbidden' && <div className="banner warn"><Icon n="alert" s={14} /><span>Only owners and admins can change a campaign.</span></div>}
 
       <div className="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))' }}>
         {([['Business', <span key="b" style={{ display: 'flex', gap: 6, alignItems: 'center' }}><BizDot color={b.color} />{b.name}</span>],

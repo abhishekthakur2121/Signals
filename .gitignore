@@ -9,3 +9,4 @@ coverage/
 .pgdata/
 next-env.d.ts
 .pgdata-*/
+.signal-local/

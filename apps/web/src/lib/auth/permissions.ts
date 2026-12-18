@@ -1,17 +1,24 @@
 import type { Actor, BusinessRef } from './actor';
 
-export type Permission = 'view_aggregates' | 'view_recipients' | 'export' | 'manage';
+/**
+ * view_aggregates  reports
+ * view_recipients  person-level engagement
+ * work_leads       see and update leads (sales owners such as Jonathan)
+ * edit             contacts, templates, draft campaigns
+ * manage           start/stop sending, workflows, owners, mailboxes, privacy requests
+ */
+export type Permission = 'view_aggregates' | 'view_recipients' | 'work_leads' | 'edit' | 'export' | 'manage';
 
 const ORG_ROLE_PERMS: Record<string, readonly Permission[]> = {
-  owner: ['view_aggregates', 'view_recipients', 'export', 'manage'],
-  admin: ['view_aggregates', 'view_recipients', 'export', 'manage'],
-  analyst: ['view_aggregates', 'view_recipients', 'export'],
-  member: ['view_aggregates'],
+  owner: ['view_aggregates', 'view_recipients', 'work_leads', 'edit', 'export', 'manage'],
+  admin: ['view_aggregates', 'view_recipients', 'work_leads', 'edit', 'export', 'manage'],
+  analyst: ['view_aggregates', 'view_recipients', 'work_leads', 'export'],
+  member: ['view_aggregates', 'work_leads', 'edit'],
   viewer: ['view_aggregates'],
 };
 
 const GROUP_ROLE_PERMS: Record<string, readonly Permission[]> = {
-  group_admin: ['view_aggregates', 'view_recipients', 'export', 'manage'],
+  group_admin: ['view_aggregates', 'view_recipients', 'work_leads', 'edit', 'export', 'manage'],
   group_analyst: ['view_aggregates', 'export'],
 };
 

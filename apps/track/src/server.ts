@@ -4,7 +4,7 @@ import { createDb } from '@signal/db';
 import { loadAsn } from './asn';
 import { handle } from './handler';
 
-const { DATABASE_URL, TRACKING_SECRET, ASN_MMDB_PATH, TRUST_PROXY } = process.env;
+const { DATABASE_URL, TRACKING_SECRET, ASN_MMDB_PATH, TRUST_PROXY, APP_ORIGIN } = process.env;
 if (!DATABASE_URL) throw new Error('DATABASE_URL is required');
 if (!TRACKING_SECRET) throw new Error('TRACKING_SECRET is required');
 const port = Number(process.env.TRACK_PORT ?? 3100);
@@ -23,12 +23,13 @@ function clientIp(req: import('node:http').IncomingMessage): string | null {
 
 const server = createServer(async (req, res) => {
   try {
-    // Bodies are tiny (browser-check report, one-click unsubscribe marker); cap them.
+    // Bodies are tiny (browser-check report, one-click unsubscribe marker); website forms get 32 KB.
+    const cap = (req.url ?? '').startsWith('/f/') ? 32_768 : 4096;
     let size = 0;
     const chunks: Buffer[] = [];
     for await (const chunk of req) {
       size += (chunk as Buffer).length;
-      if (size > 4096) { res.writeHead(413).end(); return; }
+      if (size > cap) { res.writeHead(413).end(); return; }
       chunks.push(chunk as Buffer);
     }
     const url = new URL(req.url ?? '/', 'http://track.invalid');
@@ -38,7 +39,7 @@ const server = createServer(async (req, res) => {
       ip: clientIp(req),
       body: Buffer.concat(chunks).toString('utf8'),
       headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : v])),
-    }, { db, secret: TRACKING_SECRET, asn });
+    }, { db, secret: TRACKING_SECRET, asn, ...(APP_ORIGIN ? { appOrigin: APP_ORIGIN } : {}) });
     res.writeHead(r.status, r.headers).end(r.body);
   } catch (err) {
     console.error('[track] error', err instanceof Error ? err.message : err);

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { BizDot, Card, Empty, fmt } from '@/components/ui';
+import { BizDot, Card, Empty, Icon, fmt } from '@/components/ui';
 import { listCampaigns } from '@/lib/queries';
 import { loadDataScope } from '@/lib/scope';
 
@@ -14,7 +14,7 @@ export default async function CampaignsPage({ params }: { params: Promise<{ biz:
   return (
     <div className="page">
       <div className="ph"><div><div className="crumb">Campaigns</div><h1>Campaigns</h1></div>
-        <div style={{ marginLeft: 'auto' }}><span className="btn" aria-disabled="true" title="Campaign creation is not built yet">New campaign (not built yet)</span></div></div>
+        <div style={{ marginLeft: 'auto' }}><Link className="btn primary" href={`/b/${biz}/campaigns/new`}><Icon n="plus" s={14} />New campaign</Link></div></div>
       <Card pad={false}>
         {rows.length ? (
           <div className="scroll-x"><table className="t">
@@ -32,7 +32,7 @@ export default async function CampaignsPage({ params }: { params: Promise<{ biz:
               );
             })}</tbody>
           </table></div>
-        ) : <Empty title="No campaigns" body="This business hasn't created a campaign yet." />}
+        ) : <Empty title="No campaigns" body="Create a template and a sending mailbox, then start your first campaign." />}
       </Card>
     </div>
   );

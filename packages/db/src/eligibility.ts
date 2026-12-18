@@ -81,7 +81,7 @@ export async function checkEligibility(tx: Tx, messageId: string): Promise<Eligi
   const sentToday = rowsOf<{ n: number }>(await tx.execute(sql`
     SELECT count(*)::int AS n FROM messages
     WHERE mailbox_id = ${r.mailbox_id} AND status IN ('dispatching', 'accepted', 'unknown')
-      AND created_at >= date_trunc('day', now())
+      AND COALESCE(accepted_at, dispatch_started_at, created_at) >= date_trunc('day', now())
   `));
   if ((sentToday[0]?.n ?? 0) >= (r.daily_limit ?? 0)) return { ok: false, reason: 'daily_limit_reached' };
 

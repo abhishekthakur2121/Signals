@@ -6,11 +6,7 @@ import { loadScope } from '@/lib/scope';
 // not as empty features.
 const PLANNED: Record<string, string> = {
   businesses: 'Business settings and onboarding of new businesses.',
-  contacts: 'Contact list, CSV import with duplicate detection, consent records and suppression management.',
-  templates: 'HTML and plain-text editors with independent multipart versions, preview and test sends.',
-  workflows: 'Visual workflow builder (React Flow) with immutable published versions.',
   reports: 'Saved reports, PDF export and cross-business comparisons.',
-  domains: 'Domain and mailbox management, DNS record checks and warm-up limits.',
   deliverability: 'Deliverability dashboard with alerts, bounce and complaint trends, Postmaster data.',
   settings: 'Users, roles, retention policies and tracking settings per business.',
   audit: 'Searchable audit log (entries are already being recorded).',

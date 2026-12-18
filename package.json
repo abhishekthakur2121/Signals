@@ -20,6 +20,7 @@
     "build": "npm run build -w @signal/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "db:reclassify": "npm run reclassify -w @signal/db"
+    "db:reclassify": "npm run reclassify -w @signal/db",
+    "stack": "npm run stack -w @signal/db"
   }
 }

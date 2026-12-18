@@ -2,8 +2,9 @@
 // Tracking events are SIMULATED (scanner bursts, Apple MPP prefetches, real-looking human clicks)
 // and then classified by the real engagement engine, so every number in the UI is computed by
 // the same code paths production uses. Never run against a production database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { buildContext, classify, CURRENT_RULESET, type TrackedEvent } from '@signal/engagement';
+import { backfillLeads } from './crm';
 import { rebuildCampaignRollups } from './rollups';
 import { insertMany } from './runners';
 import type { SqlRunner } from './migrate';
@@ -146,6 +147,17 @@ export async function seed(
     for (const c of CAMPAIGNS[b.slug] ?? []) {
       await seedCampaign({ run, db, rnd, pick, now, groupId, orgId, domainId, mailboxId, templateId, adminId, contactIds, c });
     }
+
+    // CRM: two lead owners per business (example.com addresses: change them to real people in the app),
+    // one website form, and leads built from the demo engagement above (no alert emails for demo data).
+    await insertMany(run, 'lead_owners', ['organization_id', 'name', 'email'], [
+      [orgId, 'Jonathan', 'jonathan@example.com'],
+      [orgId, 'Priya (sales desk)', 'sales-desk@example.com'],
+    ]);
+    await run.query(`INSERT INTO inbound_forms (organization_id, name, public_key, recipient_type) VALUES ($1, $2, $3, 'corporate')`,
+      [orgId, 'Website contact form', randomBytes(18).toString('base64url')]);
+    await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) =>
+      backfillLeads(tx, orgId, CURRENT_RULESET.version, { appOrigin: 'http://localhost:3000' }, false));
   }
   return { groupId, adminEmail: 'admin@signal.test', businessUserEmail: 'sam@signal.test' };
 }

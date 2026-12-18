@@ -13,7 +13,8 @@
     "local": "tsx src/cli/local.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "reclassify": "tsx src/cli/reclassify.ts"
+    "reclassify": "tsx src/cli/reclassify.ts",
+    "stack": "tsx src/cli/stack.ts"
   },
   "dependencies": {
     "@signal/engagement": "0.1.0",
@@ -25,6 +26,7 @@
     "@electric-sql/pglite-socket": "0.0.22",
     "@node-rs/argon2": "2.2.2",
     "@types/node": "22.20.7",
+    "embedded-postgres": "17.12.0-beta.19",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vitest": "3.2.7"

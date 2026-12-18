@@ -14,13 +14,18 @@
     "@signal/engagement": "0.1.0",
     "bullmq": "5.81.6",
     "drizzle-orm": "0.45.4",
+    "imapflow": "2.12.2",
     "ioredis": "5.11.1",
+    "mailparser": "3.15.2",
+    "nodemailer": "10.6.4",
     "postgres": "3.4.10",
     "tsx": "4.23.15"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.3.16",
+    "@types/mailparser": "3.10.0",
     "@types/node": "22.20.7",
+    "@types/nodemailer": "8.0.2",
     "typescript": "5.9.3",
     "vitest": "3.2.7"
   }
