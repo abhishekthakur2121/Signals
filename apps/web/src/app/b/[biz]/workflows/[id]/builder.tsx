@@ -64,6 +64,12 @@ export function WorkflowBuilder(p: BuilderProps) {
   const [adding, setAdding] = useState<{ parent: ParentRef; index: number } | null>(null);
   const lastPush = useRef(0);
   const first = useRef(true);
+  // On narrow screens branches make the canvas wider than the view: start centred on the main column.
+  const canvasRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (c && c.scrollWidth > c.clientWidth) c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2;
+  }, []);
   const readOnly = !p.canEdit || p.status === 'archived';
 
   // ── state changes with undo ──
@@ -239,7 +245,7 @@ export function WorkflowBuilder(p: BuilderProps) {
       </div>
 
       <div className={`wfb-body ${sel ? 'has-panel' : ''}`}>
-        <div className="wfb-canvas" onClick={() => { setSel(null); setAdding(null); }}>
+        <div ref={canvasRef} className="wfb-canvas" onClick={() => { setSel(null); setAdding(null); }}>
           <div className="wfb-col">
             <button type="button" className={`wfb-card trig ${sel?.kind === 'trigger' ? 'on' : ''} ${issues.some((i) => !i.stepId && (i.area === 'trigger' || i.area === 'audience') && i.level === 'error') ? 'bad' : ''}`}
               onClick={(e) => { e.stopPropagation(); setSel({ kind: 'trigger' }); }}>

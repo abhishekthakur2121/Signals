@@ -1,7 +1,8 @@
 import {
-  consumeWorkflowEvents, runWorkflowSteps, scanAudienceTriggers, sweepGoals, withTenant,
+  consumeWorkflowEvents, rowsOf, runWorkflowSteps, scanAudienceTriggers, sweepGoals, withTenant,
   type Db, type EngineEnv, type RunStats, type TenantContext,
 } from '@signal/db';
+import { sql } from 'drizzle-orm';
 import { CURRENT_RULESET } from '@signal/engagement';
 
 /**
@@ -18,6 +19,10 @@ export interface CustomWorkflowTick { events: number; enrolled: number; goalMet:
 
 export async function runCustomWorkflows(db: Db, orgId: string, env: EngineEnv, opts: { batch?: number; rounds?: number } = {}): Promise<CustomWorkflowTick> {
   const e: EngineEnv = { rulesetVersion: CURRENT_RULESET.version, ...env };
+  const empty: RunStats = { processed: 0, steps: 0, emails: 0, completed: 0, exited: 0, goalMet: 0, failed: 0 };
+  // An archived business is frozen: nobody moves through its workflows until it is unarchived.
+  const [o] = await withTenant(db, system(orgId), async (tx) => rowsOf<{ archived: boolean }>(await tx.execute(sql`SELECT archived_at IS NOT NULL AS archived FROM organizations WHERE id = ${orgId}`)));
+  if (o?.archived) return { events: 0, enrolled: 0, goalMet: 0, steps: empty };
   const ev = await withTenant(db, system(orgId), (tx) => consumeWorkflowEvents(tx, orgId, e));
   const aud = await withTenant(db, system(orgId), (tx) => scanAudienceTriggers(tx, orgId, e));
   const goalMet = await withTenant(db, system(orgId), (tx) => sweepGoals(tx, orgId));

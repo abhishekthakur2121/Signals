@@ -56,12 +56,14 @@ function NavList({ collapsed = false, alertCount, onNavigate }: { collapsed?: bo
   return (
     <nav aria-label="Main">
       {built.map(item)}
-      <div className="nav-sep" />
-      <button type="button" className="nav-i nav-group" onClick={() => setSoonOpen(!soonOpen)} aria-expanded={showSoon} title={collapsed ? 'Coming soon' : undefined}>
-        <Icon n={showSoon ? 'chev' : 'chevR'} s={14} />{!collapsed && <span>Coming soon</span>}
-        {!collapsed && <span className="faint num" style={{ marginLeft: 'auto', fontSize: 11 }}>{soon.length}</span>}
-      </button>
-      {showSoon && soon.map(item)}
+      {soon.length > 0 && <>
+        <div className="nav-sep" />
+        <button type="button" className="nav-i nav-group" onClick={() => setSoonOpen(!soonOpen)} aria-expanded={showSoon} title={collapsed ? 'Coming soon' : undefined}>
+          <Icon n={showSoon ? 'chev' : 'chevR'} s={14} />{!collapsed && <span>Coming soon</span>}
+          {!collapsed && <span className="faint num" style={{ marginLeft: 'auto', fontSize: 11 }}>{soon.length}</span>}
+        </button>
+        {showSoon && soon.map(item)}
+      </>}
     </nav>
   );
 }

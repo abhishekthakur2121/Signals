@@ -49,8 +49,8 @@ button{font:inherit;color:inherit}
 .card-h h3{font-size:13px;font-weight:600;margin:0}
 .card-b{padding:var(--pad)}
 .grid{display:grid;gap:12px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.kpi{background:var(--panel);padding:12px 14px;display:flex;flex-direction:column;gap:4px;min-height:92px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.kpi{background:var(--panel);padding:12px 14px;display:flex;flex-direction:column;gap:4px;min-height:92px;box-shadow:1px 0 0 var(--line),0 1px 0 var(--line)}
 .kpi.wide{grid-column:span 2}
 .kpi-l{font-size:11.5px;color:var(--text2);display:flex;align-items:center;gap:4px}
 .kpi-v{font-size:22px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
