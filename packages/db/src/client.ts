@@ -6,10 +6,14 @@ import type { Db } from './tenant';
 /**
  * Application connection. DATABASE_URL must point at the signal_app role
  * (NOSUPERUSER, NOBYPASSRLS) so Row Level Security is enforced.
+ *
+ * Pool size: opts.max (the worker derives it from DB_POOL_MAX), else DB_POOL_MAX, else 10.
+ * PGLITE=1 always uses one connection (PGlite serves only one).
  */
 export function createDb(url: string, opts: { max?: number } = {}): { db: Db; close: () => Promise<void> } {
+  const envMax = Math.floor(Number(process.env.DB_POOL_MAX));
   const client = postgres(url, {
-    max: opts.max ?? (process.env.PGLITE ? 1 : 10),
+    max: process.env.PGLITE ? 1 : opts.max ?? (envMax > 0 ? Math.min(envMax, 200) : 10),
     idle_timeout: 30,
     connect_timeout: 10,
     prepare: !process.env.PGLITE,

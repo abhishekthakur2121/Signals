@@ -148,6 +148,7 @@ function UserMenu({ name, email, roleLabel }: { name: string; email: string; rol
         <div className="menu" style={{ left: 'auto', right: 0 }}>
           <div style={{ padding: '6px 8px 8px' }}><div style={{ fontWeight: 600 }}>{name}</div><div className="faint" style={{ fontSize: 11.5 }}>{email}</div><div className="tag" style={{ marginTop: 6 }}>{roleLabel}</div></div>
           <div className="nav-sep" />
+          <Link className="menu-i" href="/account/security" onClick={() => setO(false)}><Icon n="shield" s={14} />Two-factor login</Link>
           <form action={logout}><button type="submit" className="menu-i"><Icon n="logout" s={14} />Sign out</button></form>
         </div>
       )}

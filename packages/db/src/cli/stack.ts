@@ -52,6 +52,8 @@ const PORT = Number(cfg.STACK_PG_PORT ?? 5433);
 const ownerPassword = localSecret('owner-password');
 const appPassword = randomBytes(24).toString('base64url'); // rotated every start
 const trackingSecret = cfg.TRACKING_SECRET && cfg.TRACKING_SECRET.length >= 40 ? cfg.TRACKING_SECRET : localSecret('tracking-secret', 32);
+// Encrypts two-factor and webhook secrets; must stay the same between runs, so it is kept in .signal-local/.
+const mfaKey = cfg.MFA_ENCRYPTION_KEY || localSecret('mfa-encryption-key', 32);
 
 const dataDir = join(home, 'pgdata');
 const pg = new EmbeddedPostgres({
@@ -93,8 +95,12 @@ const TRACK_ORIGIN = cfg.TRACK_ORIGIN || 'http://localhost:3100';
 const shared: Record<string, string> = {
   DATABASE_URL: appUrl, APP_ORIGIN, TRACK_ORIGIN, TRACKING_SECRET: trackingSecret,
   EMAIL_MODE: cfg.EMAIL_MODE === 'smtp' ? 'smtp' : 'capture', PGLITE: '', REDIS_URL: '', SIGNAL_LOCAL_STACK: '1',
+  MFA_ENCRYPTION_KEY: mfaKey,
+  // Local testing: webhooks may go to http://localhost (for example a request bin on this machine).
+  WEBHOOK_ALLOW_PRIVATE: cfg.WEBHOOK_ALLOW_PRIVATE ?? '1',
 };
-for (const k of ['SMTP_URL', 'EMAIL_ALLOWLIST', 'EMAIL_ALLOW_ALL', 'IMAP_URL', 'NOTIFY_FROM', 'SEND_MIN_GAP_SECONDS', 'ASN_MMDB_PATH', 'TRUST_PROXY']) {
+for (const k of ['SMTP_URL', 'EMAIL_ALLOWLIST', 'EMAIL_ALLOW_ALL', 'IMAP_URL', 'NOTIFY_FROM', 'SEND_MIN_GAP_SECONDS', 'ASN_MMDB_PATH', 'TRUST_PROXY',
+  'SEND_BATCH', 'SEND_CONCURRENCY', 'DB_POOL_MAX', 'REPORT_CACHE_SECONDS', 'IMPORT_MAX_MB', 'IMPORT_MAX_ROWS', 'API_RATE_LIMIT_PER_MINUTE']) {
   if (cfg[k]) shared[k] = cfg[k]!;
 }
 for (const [k, v] of Object.entries(cfg)) if (/^SMTP_URL_[A-Z0-9_]+$/.test(k) && v) shared[k] = v;

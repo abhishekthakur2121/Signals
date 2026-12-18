@@ -1,8 +1,10 @@
 import Link from 'next/link';
+import { Pager } from '@/components/pager';
 import { BizDot, Card, Empty, Icon, fmt } from '@/components/ui';
 import { can } from '@/lib/auth/permissions';
 import { listLeads, STATUS_LABEL, type LeadStatus } from '@/lib/leads';
 import { ago } from '@/lib/org';
+import { fmtCount, fmtTab, pageHref } from '@/lib/paging';
 import { loadDataScope } from '@/lib/scope';
 
 const TABS: { key: string; label: string }[] = [
@@ -13,7 +15,7 @@ const STATUS_PILL: Record<string, string> = { new: 'warn', qualified: 'ok', won:
 
 export default async function LeadsPage({ params, searchParams }: {
   params: Promise<{ biz: string }>;
-  searchParams: Promise<{ status?: string; owner?: string; source?: string; q?: string }>;
+  searchParams: Promise<{ status?: string; owner?: string; source?: string; q?: string; cursor?: string; dir?: string }>;
 }) {
   const { biz } = await params;
   const sp = await searchParams;
@@ -35,14 +37,14 @@ export default async function LeadsPage({ params, searchParams }: {
   }
 
   const status = TABS.some((t) => t.key === sp.status) ? sp.status! : 'new';
-  const { rows, counts } = await listLeads({ ...s.ctx, orgIds: allowed }, { status, owner: sp.owner, source: sp.source, q: sp.q?.slice(0, 100), mineEmail: s.actor.email });
-  const total = Object.values(counts).reduce((x, y) => x + y, 0);
-  const qs = (patch: Record<string, string | undefined>) => {
-    const p = new URLSearchParams();
-    const merged = { status, owner: sp.owner, source: sp.source, q: sp.q, ...patch };
-    for (const [k, v] of Object.entries(merged)) if (v) p.set(k, v);
-    return `/b/${biz}/leads?${p.toString()}`;
-  };
+  const q = sp.q?.trim().slice(0, 100) || undefined;
+  const { rows, counts, total, next, prev } = await listLeads({ ...s.ctx, orgIds: allowed }, {
+    status, owner: sp.owner, source: sp.source, q, mineEmail: s.actor.email, cursor: sp.cursor, dir: sp.dir === 'prev' ? 'prev' : 'next',
+  });
+  const allCount = Object.values(counts).reduce((x, c) => ({ n: x.n + c.n, exact: x.exact && c.exact }), { n: 0, exact: true });
+  // Changing a filter goes back to the first page; paging keeps every filter.
+  const qs = (patch: Record<string, string | undefined>) => pageHref(`/b/${biz}/leads`, { status, owner: sp.owner, source: sp.source, q, ...patch });
+  const pageAt = (cursor: string, dir: 'next' | 'prev') => pageHref(`/b/${biz}/leads`, { status, owner: sp.owner, source: sp.source, q, cursor, dir: dir === 'prev' ? 'prev' : undefined });
   const bizOf = (id: string) => s.actor.directory.find((b) => b.id === id);
 
   return (
@@ -56,7 +58,7 @@ export default async function LeadsPage({ params, searchParams }: {
       <div className="filters" role="tablist" aria-label="Lead status">
         {TABS.map((t) => (
           <Link key={t.key} role="tab" aria-selected={status === t.key} className={`chip ${status === t.key ? 'on' : ''}`} href={qs({ status: t.key })}>
-            {t.label}<span className="n">{t.key === 'all' ? total : counts[t.key] ?? 0}</span>
+            {t.label}<span className="n">{fmtTab(t.key === 'all' ? allCount : counts[t.key])}</span>
           </Link>
         ))}
       </div>
@@ -73,12 +75,12 @@ export default async function LeadsPage({ params, searchParams }: {
           <input type="hidden" name="status" value={status} />
           {sp.owner && <input type="hidden" name="owner" value={sp.owner} />}
           {sp.source && <input type="hidden" name="source" value={sp.source} />}
-          <input className="input" name="q" defaultValue={sp.q ?? ''} placeholder="Name, email or company" aria-label="Search leads" style={{ width: 220 }} />
+          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Name, email or company" aria-label="Search leads" style={{ width: 220 }} />
           <button className="btn" type="submit"><Icon n="search" s={14} />Search</button>
         </form>
       </div>
 
-      <Card pad={false}>
+      <Card pad={false} title={`${fmtCount(total)} ${total.n === 1 ? 'lead' : 'leads'}`} sub={total.n > rows.length ? 'Highest score first, 50 per page.' : undefined}>
         {rows.length ? (
           <div className="scroll-x"><table className="t">
             <thead><tr>
@@ -111,6 +113,7 @@ export default async function LeadsPage({ params, searchParams }: {
           <Empty icon="target" title={status === 'new' ? 'No new leads' : 'No leads here'}
             body={status === 'new' ? 'When someone genuinely clicks, replies or fills in your website form, they appear here with an owner.' : 'Try another tab or clear the search.'} />
         )}
+        <Pager prev={prev} next={next} href={pageAt} first={sp.cursor && !prev ? qs({}) : null} />
       </Card>
     </div>
   );

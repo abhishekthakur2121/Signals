@@ -1,10 +1,13 @@
 import Link from 'next/link';
+import { Pager } from '@/components/pager';
 import { BizDot, Card, Empty, Icon, fmt } from '@/components/ui';
 import { can } from '@/lib/auth/permissions';
 import { BASIS_LABEL, listContacts } from '@/lib/contacts';
 import { ago, FORBIDDEN } from '@/lib/org';
+import { fmtCount, fmtTab, pageHref } from '@/lib/paging';
 import { loadDataScope } from '@/lib/scope';
-import { addContactAction, importContactsAction } from './actions';
+import { addContactAction } from './actions';
+import { ImportForm } from './import-form';
 
 const TABS = [
   { key: 'active', label: 'Active' }, { key: 'unsubscribed', label: 'Unsubscribed' }, { key: 'bounced', label: 'Bounced' },
@@ -15,14 +18,12 @@ const ERR: Record<string, string> = {
   contact: 'Enter a valid email address and choose who they are and the lawful basis.',
   erased: 'That address belongs to an erased contact (a GDPR erasure request), so it was not re-added.',
   nofile: 'Choose a CSV file to import.',
-  toobig: 'That file is over 2 MB. Split it into smaller files.',
-  toomany: 'That file has more than 5,000 rows. Split it into smaller files.',
   header: 'The first row must name the columns, and one of them must be "email".',
   basis: 'Choose who the people are and the lawful basis for the whole file.',
   forbidden: FORBIDDEN,
 };
 
-type SP = { status?: string; q?: string; tag?: string; done?: string; error?: string; warn?: string; added?: string; updated?: string; skipped?: string };
+type SP = { status?: string; q?: string; tag?: string; cursor?: string; dir?: string; done?: string; error?: string; warn?: string };
 
 function BasisFields({ prefix }: { prefix: string }) {
   return (
@@ -66,13 +67,12 @@ export default async function ContactsPage({ params, searchParams }: { params: P
   const status = TABS.some((t) => t.key === sp.status) ? sp.status! : 'active';
   const q = sp.q?.trim().slice(0, 100) || undefined;
   const tag = sp.tag?.trim().slice(0, 40) || undefined;
-  const { rows, total, counts, tags } = await listContacts(s.ctx, { status: status === 'all' ? undefined : status, q, tag });
-  const all = Object.values(counts).reduce((x, y) => x + y, 0);
-  const qs = (patch: Partial<Record<'status' | 'q' | 'tag', string | undefined>>) => {
-    const p = new URLSearchParams();
-    for (const [k, v] of Object.entries({ status, q, tag, ...patch })) if (v) p.set(k, v);
-    return `/b/${biz}/contacts?${p.toString()}`;
-  };
+  const { rows, total, all, counts, tags, tagsSampled, next, prev } = await listContacts(s.ctx, {
+    status: status === 'all' ? undefined : status, q, tag, cursor: sp.cursor, dir: sp.dir === 'prev' ? 'prev' : 'next',
+  });
+  // Changing a filter always goes back to the first page; paging keeps every filter.
+  const qs = (patch: Partial<Record<'status' | 'q' | 'tag', string | undefined>>) => pageHref(`/b/${biz}/contacts`, { status, q, tag, ...patch });
+  const pageAt = (cursor: string, dir: 'next' | 'prev') => pageHref(`/b/${biz}/contacts`, { status, q, tag, cursor, dir: dir === 'prev' ? 'prev' : undefined });
   const hidden = <input type="hidden" name="biz" value={biz} />;
 
   return (
@@ -83,10 +83,6 @@ export default async function ContactsPage({ params, searchParams }: { params: P
 
       {sp.done === 'added' && <div className="banner ok"><Icon n="check" s={14} /><span>Contact added.</span></div>}
       {sp.done === 'updated' && <div className="banner ok"><Icon n="check" s={14} /><span>That person was already a contact. Missing details and tags were filled in; their status was not changed.</span></div>}
-      {sp.done === 'import' && (
-        <div className="banner ok"><Icon n="check" s={14} />
-          <span>Import finished: {fmt(Number(sp.added) || 0)} added, {fmt(Number(sp.updated) || 0)} already there (details filled in, status unchanged), {fmt(Number(sp.skipped) || 0)} skipped (invalid, repeated or erased addresses).</span></div>
-      )}
       {sp.warn === 'pecr' && (
         <div className="banner warn"><Icon n="alert" s={14} />
           <span>You saved individuals under legitimate interests. Under PECR, marketing emails to individuals and sole traders need consent or a soft opt-in. They were saved, but check the basis before including them in a campaign.</span></div>
@@ -96,7 +92,7 @@ export default async function ContactsPage({ params, searchParams }: { params: P
       <div className="filters" role="tablist" aria-label="Contact status">
         {TABS.map((t) => (
           <Link key={t.key} role="tab" aria-selected={status === t.key} className={`chip ${status === t.key ? 'on' : ''}`} href={qs({ status: t.key })}>
-            {t.label}<span className="n">{fmt(t.key === 'all' ? all : counts[t.key] ?? 0)}</span>
+            {t.label}<span className="n">{fmtTab(t.key === 'all' ? all : counts[t.key])}</span>
           </Link>
         ))}
         <form method="get" style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
@@ -109,11 +105,12 @@ export default async function ContactsPage({ params, searchParams }: { params: P
       {tags.length > 0 && (
         <div className="filters" aria-label="Tags">
           <Link className={`chip ${!tag ? 'on' : ''}`} href={qs({ tag: undefined })}>Any tag</Link>
-          {tags.map((t) => <Link key={t.tag} className={`chip ${tag === t.tag ? 'on' : ''}`} href={qs({ tag: t.tag })}>{t.tag}<span className="n">{fmt(t.n)}</span></Link>)}
+          {tags.map((t) => <Link key={t.tag} className={`chip ${tag === t.tag ? 'on' : ''}`} href={qs({ tag: t.tag })}>{t.tag}{!tagsSampled && <span className="n">{fmt(t.n)}</span>}</Link>)}
         </div>
       )}
 
-      <Card pad={false} title={`${fmt(total)} ${total === 1 ? 'contact' : 'contacts'}`} sub={total > rows.length ? `Showing the newest ${fmt(rows.length)}. Search or pick a tag to narrow it down.` : undefined}>
+      <Card pad={false} title={`${fmtCount(total)} ${total.n === 1 ? 'contact' : 'contacts'}`}
+        sub={total.n > rows.length ? `Newest first, 50 per page.${total.exact ? '' : ' The total is an estimate.'} Search or pick a tag to narrow it down.` : undefined}>
         {rows.length ? (
           <div className="scroll-x"><table className="t">
             <thead><tr><th>Person</th><th>Status</th><th>Type</th><th>Lawful basis</th><th>Tags</th><th>Added</th></tr></thead>
@@ -137,8 +134,9 @@ export default async function ContactsPage({ params, searchParams }: { params: P
             })}</tbody>
           </table></div>
         ) : (
-          <Empty icon="contacts" title="No contacts here" body={all ? 'Try another tab or clear the search.' : 'Add a contact or import a CSV file below.'} />
+          <Empty icon="contacts" title="No contacts here" body={all.n ? 'Try another tab or clear the search.' : 'Add a contact or import a CSV file below.'} />
         )}
+        <Pager prev={prev} next={next} href={pageAt} first={sp.cursor && !prev ? qs({}) : null} />
       </Card>
 
       {canEdit ? (
@@ -154,22 +152,22 @@ export default async function ContactsPage({ params, searchParams }: { params: P
               <label className="field"><span>Where they came from</span><input className="input" name="source" maxLength={100} placeholder="Event, referral, website…" /></label>
               <label className="field"><span>Tags</span><input className="input" name="tags" maxLength={400} placeholder="prospects, london" />
                 <small>Comma-separated. Letters, numbers and dashes; up to 10.</small></label>
+              <label className="field"><span>Time zone (optional)</span><input className="input" name="timezone" maxLength={64} placeholder="America/New_York" />
+                <small>For campaign send windows. Empty = the business time zone.</small></label>
               <div className="field" style={{ justifyContent: 'flex-end' }}><button className="btn primary" type="submit"><Icon n="plus" s={14} />Add contact</button></div>
             </form>
           </Card>
 
-          <Card title="Import a CSV file" sub="Up to 5,000 rows and 2 MB. The first row names the columns: email (required), first name, last name, company, tags.">
-            <form action={importContactsAction} className="form-grid">
-              {hidden}
+          <Card title="Import a CSV file" sub="Any size: large files are read in a stream and saved in batches of 1,000 rows, with progress. The first row names the columns: email (required), first name, last name, company, tags, timezone (IANA, e.g. Europe/Paris).">
+            <ImportForm biz={biz}>
               <label className="field wide"><span>CSV file</span><input className="input" name="file" type="file" accept=".csv,text/csv" required /></label>
               <BasisFields prefix="csv" />
               <label className="field"><span>Where the list came from</span><input className="input" name="source" maxLength={100} placeholder="Trade show 2026" />
                 <small>Recorded against every contact as evidence for GDPR.</small></label>
               <label className="field"><span>Tag everyone in this file</span><input className="input" name="tag" maxLength={200} placeholder="tradeshow-2026" />
                 <small>Campaigns pick their audience by tag.</small></label>
-              <div className="field" style={{ justifyContent: 'flex-end' }}><button className="btn primary" type="submit"><Icon n="upload" s={14} />Import</button></div>
-            </form>
-            <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>Repeated and invalid addresses are skipped. People who unsubscribed, bounced or asked to be erased stay that way, and suppressed addresses are never emailed.</p>
+            </ImportForm>
+            <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>Repeated and invalid addresses are skipped, and you can download a report of every skipped row. People who unsubscribed, bounced or asked to be erased stay that way, and suppressed addresses are never emailed.</p>
           </Card>
         </>
       ) : (

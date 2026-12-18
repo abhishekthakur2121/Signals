@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Tests use in-memory PGlite; nothing here needs secrets or real services.
+      EMAIL_MODE: capture
+      LOG_LEVEL: warn
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test engagement
+        run: npm test -w @signal/engagement
+
+      - name: Test db
+        # PGlite instances are memory-hungry; run the files one at a time.
+        run: npm test -w @signal/db -- --no-file-parallelism
+
+      - name: Test track
+        run: npm test -w @signal/track
+
+      - name: Test worker
+        run: npm test -w @signal/worker
+
+      - name: Test web
+        run: npm test -w @signal/web
