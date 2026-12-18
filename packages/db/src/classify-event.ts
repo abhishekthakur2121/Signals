@@ -33,8 +33,8 @@ export async function classifyStoredEvent(
     WHERE e.id = ${eventId} LIMIT 1`));
   if (!ev) return null;
 
-  const [msg] = rowsOf<{ accepted_at: string | null; campaign_id: string | null; reply_at: string | null }>(await tx.execute(sql`
-    SELECT m.accepted_at, m.campaign_id,
+  const [msg] = rowsOf<{ accepted_at: string | null; campaign_id: string | null; custom_workflow_id: string | null; reply_at: string | null }>(await tx.execute(sql`
+    SELECT m.accepted_at, m.campaign_id, m.custom_workflow_id,
       (SELECT min(occurred_at) FROM inbound_events i WHERE i.message_id = m.id AND i.type = 'reply') AS reply_at
     FROM messages m WHERE m.id = ${ev.message_id}`));
 
@@ -45,7 +45,7 @@ export async function classifyStoredEvent(
     WHERE e.organization_id = ${ev.organization_id} AND e.message_id = ${ev.message_id}`)).map(toEvent);
 
   const honeypots = rowsOf<{ id: string }>(await tx.execute(sql`
-    SELECT id FROM links WHERE campaign_id = ${msg?.campaign_id ?? null} AND is_honeypot`));
+    SELECT id FROM links WHERE (campaign_id = ${msg?.campaign_id ?? null} OR custom_workflow_id = ${msg?.custom_workflow_id ?? null}) AND is_honeypot`));
 
   let nearby = 0;
   if (ev.type === 'click' && ev.ip) {

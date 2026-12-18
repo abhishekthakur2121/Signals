@@ -1,25 +1,18 @@
-import { rowsOf, withTenant } from '@signal/db';
-import { sql } from 'drizzle-orm';
+import { WORKFLOW_TEMPLATES } from '@signal/db';
 import Link from 'next/link';
 import { BizDot, Card, Empty, Icon } from '@/components/ui';
 import { can } from '@/lib/auth/permissions';
-import { db } from '@/lib/db';
-import { FORBIDDEN } from '@/lib/org';
+import { listCustomWorkflows, WF_STATUS_LABEL, type WfStatus, type WorkflowListRow } from '@/lib/custom-workflows';
+import { ago, FORBIDDEN } from '@/lib/org';
 import { loadDataScope } from '@/lib/scope';
-import { saveWorkflowAction, toggleWorkflowAction } from './actions';
+import { duplicateWorkflowAction, setWorkflowStatusAction } from './custom-actions';
+import { PrebuiltRules } from './prebuilt';
 
-interface Wf {
-  id: string; key: string; name: string; description: string; trigger: string; is_active: boolean; locked: boolean;
-  config: { delay_hours?: number; after_hours?: number; body?: string }; waiting: number; done: number; skipped: number;
-}
+type SP = { tab?: string; q?: string; folder?: string; status?: string; done?: string; error?: string };
 
-const GROUPS: { title: string; sub: string; keys: string[] }[] = [
-  { title: 'Leads and owners', sub: 'Turn genuine engagement into leads for your sales owners.', keys: ['genuine_click_lead', 'reply_hot_lead', 'inbound_lead', 'lead_reminder'] },
-  { title: 'Follow-ups', sub: 'One automatic follow-up per email, in the same thread, only when the condition is met. Every follow-up still goes through the pre-send check.', keys: ['no_engagement_followup', 'opened_no_click_followup', 'clicked_no_reply_followup'] },
-  { title: 'Bots and compliance', sub: 'Keep bot activity out of your numbers and respect opt-outs.', keys: ['bot_only_tag', 'unsubscribe_stop'] },
-];
+const STATUS_PILL: Record<WfStatus, string> = { active: 'ok', paused: 'warn', draft: '', archived: '' };
 
-export default async function WorkflowsPage({ params, searchParams }: { params: Promise<{ biz: string }>; searchParams: Promise<{ done?: string; error?: string }> }) {
+export default async function WorkflowsPage({ params, searchParams }: { params: Promise<{ biz: string }>; searchParams: Promise<SP> }) {
   const { biz } = await params;
   const sp = await searchParams;
   const s = await loadDataScope(biz);
@@ -27,80 +20,165 @@ export default async function WorkflowsPage({ params, searchParams }: { params: 
   if (s.scope.kind !== 'org') {
     return (
       <div className="page"><div className="ph"><div><div className="crumb">Workflows</div><h1>Workflows</h1></div></div>
-        <Card title="Choose a business" sub="Each business has its own copy of the prebuilt workflows.">
+        <Card title="Choose a business" sub="Each business has its own workflows: custom ones for each audience, plus the prebuilt rules.">
           <div className="filters">{s.scope.businesses.map((b) => <Link key={b.id} className="btn" href={`/b/${b.slug}/workflows`}><BizDot color={b.color} />{b.name}</Link>)}</div>
         </Card></div>
     );
   }
   const org = s.scope.org;
   const manage = can(s.actor, org.id, 'manage');
-  const { rows, openTracking } = await withTenant(db(), s.ctx, async (tx) => ({
-    rows: rowsOf<Wf>(await tx.execute(sql`
-      SELECT w.id, w.key, w.name, w.description, w.trigger, w.is_active, w.locked, w.config,
-        (SELECT count(*)::int FROM workflow_enrollments e WHERE e.organization_id = w.organization_id AND e.workflow_id = w.id AND e.status = 'waiting') AS waiting,
-        (SELECT count(*)::int FROM workflow_enrollments e WHERE e.organization_id = w.organization_id AND e.workflow_id = w.id AND e.status = 'done') AS done,
-        (SELECT count(*)::int FROM workflow_enrollments e WHERE e.organization_id = w.organization_id AND e.workflow_id = w.id AND e.status IN ('skipped', 'cancelled')) AS skipped
-      FROM workflows w WHERE w.organization_id = ${org.id} ORDER BY w.sort`)),
-    openTracking: rowsOf<{ on: boolean }>(await tx.execute(sql`SELECT open_tracking_enabled AS on FROM organizations WHERE id = ${org.id}`))[0]?.on ?? false,
-  }));
-  const hidden = <input type="hidden" name="biz" value={biz} />;
+  const tab = sp.tab === 'prebuilt' ? 'prebuilt' : 'custom';
 
   return (
     <div className="page">
-      <div className="ph"><div><div className="crumb"><BizDot color={org.color} />{org.name}<Icon n="chevR" s={12} />Workflows</div><h1>Workflows</h1></div></div>
-      {sp.done && <div className="banner ok"><Icon n="check" s={14} /><span>{sp.done === 'toggle' ? 'Workflow updated.' : 'Settings saved. They apply to emails sent from now on.'}</span></div>}
-      {sp.error && <div className="banner warn"><Icon n="alert" s={14} /><span>{sp.error === 'forbidden' ? FORBIDDEN : 'Check the hours (1 to 1440) and that the message is not empty.'}</span></div>}
-      <div className="banner info"><Icon n="info" s={14} /><span>These run on their own. <b>Genuine</b> means a real person: clicks by email scanners and bots (including the hidden trap link in every email) never count as engagement, never create a lead and never stop a follow-up.</span></div>
-      {!manage && <div className="banner"><Icon n="lock" s={14} /><span>Only owners and admins can change workflows.</span></div>}
-
-      {GROUPS.map((g) => (
-        <Card key={g.title} title={g.title} sub={g.sub} pad={false}>
-          {rows.filter((w) => g.keys.includes(w.key)).map((w) => {
-            const hoursKey = w.key === 'lead_reminder' ? 'after_hours' : 'delay_hours';
-            const hours = w.config[hoursKey];
-            return (
-              <div key={w.id} className="wf">
-                <h4>
-                  {w.name}
-                  <span className={`pill ${w.is_active ? 'ok' : ''}`}>{w.locked ? 'Always on' : w.is_active ? 'On' : 'Off'}</span>
-                  <span className="tag">When: {w.trigger}</span>
-                  {w.key === 'opened_no_click_followup' && !openTracking && <span className="pill warn">Open tracking is off for {org.name}, so this never fires</span>}
-                </h4>
-                <div style={{ gridRow: 'span 2', display: 'flex', alignItems: 'flex-start' }}>
-                  {manage && !w.locked && (
-                    <form action={toggleWorkflowAction}>{hidden}<input type="hidden" name="workflow" value={w.id} />
-                      <button className={`btn ${w.is_active ? '' : 'primary'}`} type="submit">{w.is_active ? 'Switch off' : 'Switch on'}</button></form>
-                  )}
-                </div>
-                <p>{w.description}</p>
-                {(w.waiting + w.done + w.skipped > 0) && (
-                  <p className="faint" style={{ fontSize: 12 }}>{w.waiting} waiting · {w.done} follow-ups sent · {w.skipped} not needed (they engaged, replied or opted out)</p>
-                )}
-                {manage && (hours !== undefined || w.config.body !== undefined) && (
-                  <details>
-                    <summary>Settings</summary>
-                    <form action={saveWorkflowAction} className="form-grid" style={{ marginTop: 10 }}>
-                      {hidden}<input type="hidden" name="workflow" value={w.id} />
-                      {hours !== undefined && (
-                        <label className="field"><span>{w.key === 'lead_reminder' ? 'Remind after (hours)' : 'Wait after delivery (hours)'}</span>
-                          <input className="input" type="number" name="hours" min={1} max={1440} defaultValue={hours} required />
-                          <small>{Math.round((hours / 24) * 10) / 10} days</small></label>
-                      )}
-                      {w.config.body !== undefined && (
-                        <label className="field wide"><span>Follow-up message (sent as a reply in the same thread)</span>
-                          <textarea className="input" name="body" rows={6} defaultValue={w.config.body} maxLength={5000} required />
-                          <small>{'Placeholders: {{first_name|there}}, {{company}}, {{sender_name}}. An unsubscribe link and the hidden bot-trap link are added automatically.'}</small></label>
-                      )}
-                      <div className="field"><button className="btn" type="submit">Save</button></div>
-                    </form>
-                  </details>
-                )}
-              </div>
-            );
-          })}
-        </Card>
-      ))}
-      {rows.length === 0 && <div className="card"><Empty icon="flow" title="No workflows" body="The prebuilt workflows are created with each business. Run the database migrations." /></div>}
+      <div className="ph">
+        <div><div className="crumb"><BizDot color={org.color} />{org.name}<Icon n="chevR" s={12} />Workflows</div><h1>Workflows</h1></div>
+        {tab === 'custom' && manage && <div className="ph-r"><Link className="btn primary" href={`/b/${biz}/workflows/new`}><Icon n="plus" s={14} />Create workflow</Link></div>}
+      </div>
+      <div className="tabs" role="tablist">
+        <Link role="tab" aria-selected={tab === 'custom'} className={`tab ${tab === 'custom' ? 'on' : ''}`} href={`/b/${biz}/workflows`}>Custom workflows</Link>
+        <Link role="tab" aria-selected={tab === 'prebuilt'} className={`tab ${tab === 'prebuilt' ? 'on' : ''}`} href={`/b/${biz}/workflows?tab=prebuilt`}>Prebuilt rules</Link>
+      </div>
+      {tab === 'prebuilt'
+        ? <PrebuiltRules biz={biz} org={org} actor={s.actor} ctx={s.ctx} sp={sp} />
+        : <CustomList biz={biz} rows={await listCustomWorkflows(s.ctx, org.id)} manage={manage} sp={sp} />}
     </div>
+  );
+}
+
+function CustomList({ biz, rows, manage, sp }: { biz: string; rows: WorkflowListRow[]; manage: boolean; sp: SP }) {
+  const folders = [...new Set(rows.map((r) => r.folder).filter((f): f is string => !!f))].sort();
+  const q = (sp.q ?? '').trim().toLowerCase();
+  const status = sp.status && ['draft', 'active', 'paused', 'archived'].includes(sp.status) ? sp.status : null;
+  const shown = rows.filter((r) =>
+    (status ? r.status === status : r.status !== 'archived')
+    && (!sp.folder || (sp.folder === '-' ? !r.folder : r.folder === sp.folder))
+    && (!q || `${r.name} ${r.description} ${r.folder ?? ''} ${r.audience}`.toLowerCase().includes(q)));
+  const count = (st: string) => rows.filter((r) => r.status === st).length;
+  const href = (patch: Partial<SP>) => {
+    const u = new URLSearchParams();
+    const next = { q: sp.q, folder: sp.folder, status: sp.status, ...patch };
+    for (const [k, v] of Object.entries(next)) if (v) u.set(k, v);
+    const qs = u.toString();
+    return `/b/${biz}/workflows${qs ? `?${qs}` : ''}`;
+  };
+  const totals = rows.reduce((a, r) => ({ active: a.active + r.active, sent: a.sent + r.emailsSent, goal: a.goal + r.goalMet, total: a.total + r.total }), { active: 0, sent: 0, goal: 0, total: 0 });
+  const done: Record<string, string> = { pause: 'Workflow paused. Emails already queued wait until you resume it.', resume: 'Workflow running again.', archive: 'Workflow archived and everyone in it was unenrolled.' };
+
+  return (
+    <>
+      {sp.done && done[sp.done] && <div className="banner ok"><Icon n="check" s={14} /><span>{done[sp.done]}</span></div>}
+      {sp.error === 'forbidden' && <div className="banner warn"><Icon n="alert" s={14} /><span>{FORBIDDEN}</span></div>}
+      {!manage && <div className="banner"><Icon n="lock" s={14} /><span>You can look at workflows and their results. Only owners and admins can create or change them.</span></div>}
+
+      {rows.length > 0 && (
+        <div className="kpis wf-kpis">
+          <div className="kpi"><div className="kpi-l">Workflows on</div><div className="kpi-v num">{count('active')}<span className="faint" style={{ fontSize: 13 }}> / {rows.filter((r) => r.status !== 'archived').length}</span></div></div>
+          <div className="kpi"><div className="kpi-l">People in a workflow now</div><div className="kpi-v num">{totals.active.toLocaleString('en-GB')}</div></div>
+          <div className="kpi"><div className="kpi-l">Workflow emails sent</div><div className="kpi-v num">{totals.sent.toLocaleString('en-GB')}</div></div>
+          <div className="kpi"><div className="kpi-l">Reached the goal</div><div className="kpi-v num">{totals.total ? `${Math.round((totals.goal / totals.total) * 100)}%` : '—'}</div></div>
+        </div>
+      )}
+
+      <form className="wf-toolbar" action={`/b/${biz}/workflows`}>
+        <div className="list-search"><Icon n="search" s={14} /><input className="input" name="q" defaultValue={sp.q ?? ''} placeholder="Search workflows" aria-label="Search workflows" /></div>
+        {sp.folder && <input type="hidden" name="folder" value={sp.folder} />}
+        {sp.status && <input type="hidden" name="status" value={sp.status} />}
+        <div className="filters">
+          {([['', 'All', rows.filter((r) => r.status !== 'archived').length], ['active', 'On', count('active')], ['paused', 'Paused', count('paused')], ['draft', 'Drafts', count('draft')], ['archived', 'Archived', count('archived')]] as const).map(([v, l, n]) => (
+            <Link key={v} className={`chip ${(status ?? '') === v ? 'on' : ''}`} href={href({ status: v || undefined })}>{l}<span className="n">{n}</span></Link>
+          ))}
+        </div>
+      </form>
+      {folders.length > 0 && (
+        <div className="filters" style={{ marginBottom: 12 }}>
+          <span className="faint" style={{ fontSize: 12, alignSelf: 'center' }}>Folder</span>
+          <Link className={`chip ${!sp.folder ? 'on' : ''}`} href={href({ folder: undefined })}>Any</Link>
+          {folders.map((f) => <Link key={f} className={`chip ${sp.folder === f ? 'on' : ''}`} href={href({ folder: f })}>{f}<span className="n">{rows.filter((r) => r.folder === f && r.status !== 'archived').length}</span></Link>)}
+          {rows.some((r) => !r.folder) && <Link className={`chip ${sp.folder === '-' ? 'on' : ''}`} href={href({ folder: '-' })}>No folder</Link>}
+        </div>
+      )}
+
+      {rows.length === 0 ? (
+        <div className="card">
+          <Empty icon="flow" title="No custom workflows yet"
+            body="Build a separate journey for each audience: a nurture series for pharmacy contacts, another for everyone else, a fast track for hot leads. Start from a template or a blank canvas."
+            action={manage ? <Link className="btn primary" href={`/b/${biz}/workflows/new`}><Icon n="plus" s={14} />Create workflow</Link> : undefined} />
+          {manage && (
+            <div className="wf-gallery" style={{ padding: '0 16px 16px' }}>
+              {WORKFLOW_TEMPLATES.slice(0, 3).map((t) => (
+                <Link key={t.key} className="wf-tpl" href={`/b/${biz}/workflows/new?template=${t.key}`}>
+                  <b>{t.name}</b><span>{t.description}</span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : shown.length === 0 ? (
+        <div className="card"><Empty icon="search" title="Nothing matches" body={<>No workflows match these filters. <Link href={`/b/${biz}/workflows`}>Clear filters</Link></>} /></div>
+      ) : (
+        <div className="card" style={{ overflow: 'hidden' }}>
+          <div className="scroll-x">
+            <table className="t wf-table">
+              <thead><tr>
+                <th>Workflow</th><th>Status</th><th className="r">In it now</th><th className="r">Enrolled</th><th className="r">Goal met</th><th className="r">Emails sent</th><th>Last activity</th><th aria-label="Actions" />
+              </tr></thead>
+              <tbody>
+                {shown.map((w) => (
+                  <tr key={w.id}>
+                    <td>
+                      <Link className="wf-name" href={`/b/${biz}/workflows/${w.id}`}>{w.name}</Link>
+                      <div className="wf-meta">
+                        {w.folder && <span className="tag">{w.folder}</span>}
+                        <span className="faint">{w.trigger}</span>
+                        <span className="faint">· {w.audience}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <span className={`pill ${STATUS_PILL[w.status]}`}>{WF_STATUS_LABEL[w.status]}</span>
+                      {w.hasPending && w.status !== 'draft' && <div className="faint" style={{ fontSize: 11, marginTop: 3 }}>Unpublished edits</div>}
+                    </td>
+                    <td className="r num">{w.active.toLocaleString('en-GB')}</td>
+                    <td className="r num">{w.total.toLocaleString('en-GB')}</td>
+                    <td className="r num">{w.goalKind === 'none' ? <span className="faint">No goal</span> : w.total ? `${Math.round((w.goalMet / w.total) * 100)}%` : '—'}</td>
+                    <td className="r num">{w.emailsSent.toLocaleString('en-GB')}</td>
+                    <td className="faint">{w.lastActivity ? ago(w.lastActivity) : `edited ${ago(w.updatedAt)}`}</td>
+                    <td className="r">
+                      <div className="wf-actions">
+                        <Link className="btn" href={`/b/${biz}/workflows/${w.id}`}>{manage && w.status !== 'archived' ? 'Edit' : 'Open'}</Link>
+                        {manage && (
+                          <details className="wf-more">
+                            <summary className="btn icon" aria-label={`More actions for ${w.name}`}>⋯</summary>
+                            <div className="wf-more-m">
+                              <Link className="menu-i" href={`/b/${biz}/workflows/${w.id}?tab=performance`}><Icon n="reports" s={13} />Performance</Link>
+                              <Link className="menu-i" href={`/b/${biz}/workflows/${w.id}?tab=history`}><Icon n="history" s={13} />Enrollment history</Link>
+                              <form action={duplicateWorkflowAction}><input type="hidden" name="biz" value={biz} /><input type="hidden" name="workflow" value={w.id} />
+                                <button className="menu-i" type="submit"><Icon n="copy" s={13} />Duplicate</button></form>
+                              {(w.status === 'active' || w.status === 'paused') && (
+                                <form action={setWorkflowStatusAction}><input type="hidden" name="biz" value={biz} /><input type="hidden" name="workflow" value={w.id} /><input type="hidden" name="back" value="list" />
+                                  <input type="hidden" name="op" value={w.status === 'active' ? 'pause' : 'resume'} />
+                                  <button className="menu-i" type="submit"><Icon n={w.status === 'active' ? 'octa' : 'check'} s={13} />{w.status === 'active' ? 'Pause' : 'Resume'}</button></form>
+                              )}
+                              {w.status !== 'archived' && (
+                                <form action={setWorkflowStatusAction}><input type="hidden" name="biz" value={biz} /><input type="hidden" name="workflow" value={w.id} /><input type="hidden" name="back" value="list" />
+                                  <input type="hidden" name="op" value="archive" />
+                                  <button className="menu-i" type="submit" style={{ color: 'var(--crit)' }}><Icon n="x" s={13} />Archive</button></form>
+                              )}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+        Each workflow follows its own audience, so you can run a separate journey for every segment. People always leave every workflow when they unsubscribe, bounce or are erased, and every workflow email passes the same pre-send check as campaigns.
+      </p>
+    </>
   );
 }

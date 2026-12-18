@@ -7,6 +7,7 @@ import { buildContext, classify, CURRENT_RULESET, type TrackedEvent } from '@sig
 import { createBusiness } from './businesses';
 import { backfillLeads } from './crm';
 import { createSavedReport, createSchedule, type ReportConfig } from './reports';
+import { seedCustomWorkflowDemo } from './custom-workflows/seed-demo';
 import { rebuildCampaignRollups } from './rollups';
 import { insertMany } from './runners';
 import type { SqlRunner } from './migrate';
@@ -175,6 +176,8 @@ export async function seed(
     if (b.slug !== 'nxt') {
       await run.query(`UPDATE organizations SET onboarding_completed_at = now(), workflows_reviewed_at = now() WHERE id = $1`, [orgId]);
     }
+    // Custom workflows (Pharmacy nurture, Global nurture, ...) with ten days of simulated history.
+    await seedCustomWorkflowDemo(db, { groupId, orgId, slug: b.slug, adminId, now, rnd, rulesetVersion: CURRENT_RULESET.version });
   }
   await seedReports(db, groupId, orgIds, adminId, bizUserId, now);
   return { groupId, adminEmail: 'admin@signal.test', businessUserEmail: 'sam@signal.test' };
