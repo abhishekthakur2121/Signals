@@ -5,9 +5,9 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { logout } from '@/app/login/actions';
 import { NAV } from './nav';
-import { BizDot, Icon, type IconName } from './ui';
+import { BizDot, BizMark, Icon, type IconName } from './ui';
 
-export interface ShellBusiness { id: string; slug: string; name: string; color: string; allowed: boolean }
+export interface ShellBusiness { id: string; slug: string; name: string; color: string; allowed: boolean; archived?: boolean; initials?: string | null; logo?: string | null }
 export interface ShellAlert { severity: 'info' | 'warning' | 'critical'; title: string; target: string; orgColor: string }
 
 function useSection() {
@@ -56,12 +56,14 @@ function NavList({ collapsed = false, alertCount, onNavigate }: { collapsed?: bo
   return (
     <nav aria-label="Main">
       {built.map(item)}
-      <div className="nav-sep" />
-      <button type="button" className="nav-i nav-group" onClick={() => setSoonOpen(!soonOpen)} aria-expanded={showSoon} title={collapsed ? 'Coming soon' : undefined}>
-        <Icon n={showSoon ? 'chev' : 'chevR'} s={14} />{!collapsed && <span>Coming soon</span>}
-        {!collapsed && <span className="faint num" style={{ marginLeft: 'auto', fontSize: 11 }}>{soon.length}</span>}
-      </button>
-      {showSoon && soon.map(item)}
+      {soon.length > 0 && <>
+        <div className="nav-sep" />
+        <button type="button" className="nav-i nav-group" onClick={() => setSoonOpen(!soonOpen)} aria-expanded={showSoon} title={collapsed ? 'Coming soon' : undefined}>
+          <Icon n={showSoon ? 'chev' : 'chevR'} s={14} />{!collapsed && <span>Coming soon</span>}
+          {!collapsed && <span className="faint num" style={{ marginLeft: 'auto', fontSize: 11 }}>{soon.length}</span>}
+        </button>
+        {showSoon && soon.map(item)}
+      </>}
     </nav>
   );
 }
@@ -130,12 +132,14 @@ function BizSwitcher({ businesses, canGroup }: { businesses: ShellBusiness[]; ca
   const { biz, section } = useSection();
   const [o, setO, ref] = usePop();
   const cur = businesses.find((b) => b.slug === biz);
-  const target = section === 'campaigns' || section === 'overview' ? section : 'overview';
-  const grid = <span style={{ display: 'inline-grid', gridTemplateColumns: 'repeat(3,4px)', gap: 1 }}>{businesses.map((b) => <span key={b.id} style={{ width: 4, height: 4, borderRadius: 1, background: b.color }} />)}</span>;
+  const target = section === 'campaigns' || section === 'overview' || section === 'businesses' ? section : 'overview';
+  // Archived businesses drop out of the switcher (group admins still reach them from Businesses).
+  const listed = businesses.filter((b) => !b.archived);
+  const grid = <span style={{ display: 'inline-grid', gridTemplateColumns: 'repeat(3,4px)', gap: 1 }}>{listed.map((b) => <span key={b.id} style={{ width: 4, height: 4, borderRadius: 1, background: b.color }} />)}</span>;
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button type="button" className="btn biz-switch" onClick={() => setO(!o)} aria-haspopup="menu" aria-expanded={o}>
-        {cur ? <BizDot color={cur.color} /> : grid}
+        {cur ? <BizMark b={cur} s={18} /> : grid}
         <span className="ell">{cur ? cur.name : 'All businesses (Group)'}</span>
         <Icon n="chev" s={14} style={{ marginLeft: 'auto', opacity: 0.6 }} />
       </button>
@@ -146,9 +150,9 @@ function BizSwitcher({ businesses, canGroup }: { businesses: ShellBusiness[]; ca
             <div className="nav-sep" />
           </>}
           <div className="menu-lbl">Businesses</div>
-          {businesses.map((b) => (
+          {listed.map((b) => (
             <Link role="menuitem" key={b.id} className={`menu-i${b.allowed ? '' : ' dis'}`} href={`/b/${b.slug}/${target}`} onClick={() => setO(false)}>
-              <BizDot color={b.color} /><span>{b.name}</span>
+              <BizMark b={b} s={18} /><span>{b.name}</span>
               {!b.allowed && <Icon n="lock" s={12} style={{ marginLeft: 'auto' }} />}
               {biz === b.slug && <Icon n="check" s={14} style={{ marginLeft: 'auto' }} />}
             </Link>
@@ -225,7 +229,7 @@ export function Topbar(p: { businesses: ShellBusiness[]; canGroup: boolean; aler
     <header className="top">
       <MobileNav alertCount={p.alerts.filter((a) => a.severity !== 'info').length} />
       <BizSwitcher businesses={p.businesses} canGroup={p.canGroup} />
-      <QuickSearch businesses={p.businesses.filter((b) => b.allowed)} campaigns={p.campaigns} canGroup={p.canGroup} />
+      <QuickSearch businesses={p.businesses.filter((b) => b.allowed && !b.archived)} campaigns={p.campaigns} canGroup={p.canGroup} />
       <div className="top-r">
         <div className="ctx hide-sm" title="All actions on this screen apply to this context">
           {p.context ? <><BizDot color={p.context.color} />Acting as <b style={{ fontWeight: 600 }}>{p.context.name}</b></>

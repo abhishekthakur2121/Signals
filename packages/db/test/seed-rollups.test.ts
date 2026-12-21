@@ -8,7 +8,7 @@ let env: Awaited<ReturnType<typeof freshDb>>;
 beforeAll(async () => {
   env = await freshDb();
   await seed(pgliteRunner(env.pg), env.db, { passwordHash: 'not-a-real-hash' });
-}, 120_000);
+}, 240_000);
 afterAll(() => env.pg.close());
 
 describe('seed + rollups', () => {
@@ -51,5 +51,38 @@ describe('seed + rollups', () => {
       SELECT count(*)::int AS missing FROM raw_events e
       LEFT JOIN event_classifications k ON k.event_id = e.id WHERE k.event_id IS NULL`);
     expect(r.rows[0]!.missing).toBe(0);
+  });
+
+  it('seeds custom workflows with simulated history (Pharmacy nurture, Global nurture)', async () => {
+    const r = await env.pg.query<{ name: string; status: string; enrolled: number; runs: number; sent: number; queued: number; human: number }>(`
+      SELECT w.name, w.status,
+        (SELECT count(*)::int FROM custom_workflow_enrollments e WHERE e.workflow_id = w.id) AS enrolled,
+        (SELECT count(*)::int FROM custom_workflow_step_runs r WHERE r.workflow_id = w.id) AS runs,
+        (SELECT count(*)::int FROM messages m WHERE m.custom_workflow_id = w.id AND m.status = 'accepted') AS sent,
+        (SELECT count(*)::int FROM messages m WHERE m.custom_workflow_id = w.id AND m.status = 'queued') AS queued,
+        (SELECT count(*)::int FROM messages m JOIN event_classifications k ON k.message_id = m.id
+           WHERE m.custom_workflow_id = w.id AND k.class = 'likely_human') AS human
+      FROM custom_workflows w JOIN organizations o ON o.id = w.organization_id WHERE o.slug = 'gempro' ORDER BY w.name`);
+    const by = Object.fromEntries(r.rows.map((x) => [x.name, x]));
+    expect(Object.keys(by)).toEqual(expect.arrayContaining(['Pharmacy nurture', 'Global nurture']));
+    for (const n of ['Pharmacy nurture', 'Global nurture']) {
+      expect(by[n]!.status).toBe('active');
+      expect(by[n]!.enrolled).toBeGreaterThan(20);
+      expect(by[n]!.runs).toBeGreaterThan(by[n]!.enrolled);
+      expect(by[n]!.sent).toBeGreaterThan(10);
+      expect(by[n]!.queued).toBe(0); // demo history never leaves emails for the worker to send
+      expect(by[n]!.human).toBeGreaterThan(0);
+    }
+    // Nobody is in both nurture series at once, and only pharmacy-tagged people are in Pharmacy nurture.
+    const overlap = await env.pg.query<{ n: number; wrong: number }>(`
+      SELECT
+        (SELECT count(*)::int FROM custom_workflow_enrollments a JOIN custom_workflow_enrollments b ON b.contact_id = a.contact_id AND b.id <> a.id
+           JOIN custom_workflows wa ON wa.id = a.workflow_id JOIN custom_workflows wb ON wb.id = b.workflow_id
+           WHERE wa.template_key = 'pharmacy_nurture' AND wb.template_key = 'global_nurture') AS n,
+        (SELECT count(*)::int FROM custom_workflow_enrollments e JOIN custom_workflows w ON w.id = e.workflow_id JOIN contacts c ON c.id = e.contact_id
+           WHERE w.template_key = 'pharmacy_nurture' AND NOT ('pharmacy' = ANY (c.tags))) AS wrong`);
+    expect(overlap.rows[0]).toEqual({ n: 0, wrong: 0 });
+    const q = await env.pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM notifications WHERE kind = 'workflow_alert' AND status = 'queued'`);
+    expect(q.rows[0]!.n).toBe(0);
   });
 });

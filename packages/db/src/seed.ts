@@ -2,9 +2,12 @@
 // Tracking events are SIMULATED (scanner bursts, Apple MPP prefetches, real-looking human clicks)
 // and then classified by the real engagement engine, so every number in the UI is computed by
 // the same code paths production uses. Never run against a production database.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { buildContext, classify, CURRENT_RULESET, type TrackedEvent } from '@signal/engagement';
+import { createBusiness } from './businesses';
 import { backfillLeads } from './crm';
+import { createSavedReport, createSchedule, type ReportConfig } from './reports';
+import { seedCustomWorkflowDemo } from './custom-workflows/seed-demo';
 import { rebuildCampaignRollups } from './rollups';
 import { insertMany } from './runners';
 import type { SqlRunner } from './migrate';
@@ -21,13 +24,14 @@ function prng(seed: number) {
   };
 }
 
+// Demo company details are fictional (example addresses, no real registration numbers).
 const BUSINESSES = [
-  { slug: 'gempro', name: 'Gempro', color: '#3B6FD8', domain: 'mail.gempro.co.uk', contacts: 1400 },
-  { slug: 'aivaco', name: 'AiVACO', color: '#7B5BD6', domain: 'outreach.aivaco.com', contacts: 1240 },
-  { slug: 'escapaholics', name: 'Escapaholics', color: '#E0703C', domain: 'hello.escapaholics.com', contacts: 1600 },
-  { slug: 'triark', name: 'Triark', color: '#C2477E', domain: 'mail.triark.io', contacts: 700 },
-  { slug: 'pqp', name: 'PQP Group', color: '#5E8A3A', domain: 'news.pqpgroup.com', contacts: 900 },
-  { slug: 'nxt', name: 'NXT', color: '#4A5568', domain: 'team.nxt.ai', contacts: 500 },
+  { slug: 'gempro', name: 'Gempro', color: '#3B6FD8', domain: 'mail.gempro.co.uk', contacts: 1400, industry: 'Professional services', website: 'https://gempro.co.uk', employees: '51-200', city: 'London', postcode: 'EC2A 4NE' },
+  { slug: 'aivaco', name: 'AiVACO', color: '#7B5BD6', domain: 'outreach.aivaco.com', contacts: 1240, industry: 'Software & SaaS', website: 'https://aivaco.com', employees: '11-50', city: 'Manchester', postcode: 'M1 3HU' },
+  { slug: 'escapaholics', name: 'Escapaholics', color: '#E0703C', domain: 'hello.escapaholics.com', contacts: 1600, industry: 'Leisure & travel', website: 'https://escapaholics.com', employees: '11-50', city: 'Bristol', postcode: 'BS1 4DJ' },
+  { slug: 'triark', name: 'Triark', color: '#C2477E', domain: 'mail.triark.io', contacts: 700, industry: 'IT services', website: 'https://triark.io', employees: '1-10', city: 'Leeds', postcode: 'LS1 4AP' },
+  { slug: 'pqp', name: 'PQP Group', color: '#5E8A3A', domain: 'news.pqpgroup.com', contacts: 900, industry: 'Wholesale', website: 'https://pqpgroup.com', employees: '201-500', city: 'Birmingham', postcode: 'B3 2HJ' },
+  { slug: 'nxt', name: 'NXT', color: '#4A5568', domain: 'team.nxt.ai', contacts: 500, industry: 'Software & SaaS', website: 'https://nxt.ai', employees: '1-10', city: 'Cambridge', postcode: 'CB2 1TN' },
 ] as const;
 
 const CAMPAIGNS: Record<string, { name: string; status: string; links: [string, string][] }[]> = {
@@ -89,13 +93,17 @@ export async function seed(
   for (const [bi, b] of BUSINESSES.entries()) {
     const orgId = randomUUID();
     orgIds[b.slug] = orgId;
-    await run.query(
-      `INSERT INTO organizations (id, group_id, slug, name, color, open_tracking_enabled) VALUES ($1,$2,$3,$4,$5,true)`,
-      [orgId, groupId, b.slug, b.name, b.color],
-    );
-    if (b.slug === 'aivaco' || b.slug === 'gempro') {
-      await run.query(`INSERT INTO memberships (user_id, organization_id, role) VALUES ($1, $2, 'analyst')`, [bizUserId, orgId]);
-    }
+    // Same code path as the onboarding wizard: profile, settings, prebuilt workflows, website form, team.
+    await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) => createBusiness(tx, {
+      id: orgId, groupId, createdBy: adminId, slug: b.slug, name: b.name, color: b.color, timezone: 'Europe/London',
+      compliance: { openTracking: true },
+      profile: {
+        industry: b.industry, website: b.website, employeeRange: b.employees, country: 'GB', currency: 'GBP',
+        legalName: `${b.name} Ltd`, addressLine1: `${10 + bi} Example Street`, city: b.city, postalCode: b.postcode,
+        senderName: `${b.name} team`, replyTo: `hello@${b.domain}`,
+      },
+      members: b.slug === 'aivaco' || b.slug === 'gempro' ? [{ userId: bizUserId, role: 'analyst' }] : [],
+    }));
 
     const domainId = randomUUID();
     const tri = b.slug === 'triark';
@@ -143,6 +151,14 @@ export async function seed(
     }
     await insertMany(run, 'contacts', ['id', 'organization_id', 'email', 'email_normalized', 'first_name', 'last_name',
       'company', 'recipient_type', 'lawful_basis', 'source', 'collected_at', 'privacy_notice_version'], contactRows);
+    // Demo segments for the reports (tags and recipient time zones), assigned deterministically.
+    await run.query(
+      `WITH n AS (SELECT id, row_number() OVER (ORDER BY email) AS rn FROM contacts WHERE organization_id = $1)
+       UPDATE contacts c SET
+         tags = CASE WHEN n.rn % 5 = 0 THEN ARRAY['pharmacy'] WHEN n.rn % 7 = 0 THEN ARRAY['clinic', 'vip']
+                     WHEN n.rn % 3 = 0 THEN ARRAY['retail'] ELSE '{}'::text[] END,
+         timezone = CASE n.rn % 6 WHEN 0 THEN 'America/New_York' WHEN 1 THEN 'Europe/Berlin' WHEN 2 THEN 'Asia/Dubai' ELSE NULL END
+       FROM n WHERE c.id = n.id`, [orgId]);
 
     for (const c of CAMPAIGNS[b.slug] ?? []) {
       await seedCampaign({ run, db, rnd, pick, now, groupId, orgId, domainId, mailboxId, templateId, adminId, contactIds, c });
@@ -154,11 +170,16 @@ export async function seed(
       [orgId, 'Jonathan', 'jonathan@example.com'],
       [orgId, 'Priya (sales desk)', 'sales-desk@example.com'],
     ]);
-    await run.query(`INSERT INTO inbound_forms (organization_id, name, public_key, recipient_type) VALUES ($1, $2, $3, 'corporate')`,
-      [orgId, 'Website contact form', randomBytes(18).toString('base64url')]);
     await withTenant(db, { userId: null, groupId, orgIds: [orgId] }, (tx) =>
       backfillLeads(tx, orgId, CURRENT_RULESET.version, { appOrigin: 'http://localhost:3000' }, false));
+    // The demo businesses are already set up, except NXT, which shows the onboarding checklist.
+    if (b.slug !== 'nxt') {
+      await run.query(`UPDATE organizations SET onboarding_completed_at = now(), workflows_reviewed_at = now() WHERE id = $1`, [orgId]);
+    }
+    // Custom workflows (Pharmacy nurture, Global nurture, ...) with ten days of simulated history.
+    await seedCustomWorkflowDemo(db, { groupId, orgId, slug: b.slug, adminId, now, rnd, rulesetVersion: CURRENT_RULESET.version });
   }
+  await seedReports(db, groupId, orgIds, adminId, bizUserId, now);
   return { groupId, adminEmail: 'admin@signal.test', businessUserEmail: 'sam@signal.test' };
 }
 
@@ -297,4 +318,32 @@ async function seedCampaign(a: {
 
   await withTenant(a.db, { userId: null, groupId: a.groupId, orgIds: [orgId] }, (tx) =>
     rebuildCampaignRollups(tx, orgId, campaignId, CURRENT_RULESET.version));
+}
+
+/** Demo saved reports (two per business for Gempro and AiVACO, one for the group) and one weekly schedule. */
+async function seedReports(db: Db, groupId: string, orgIds: Record<string, string>, adminId: string, bizUserId: string, now: Date) {
+  const byCampaign: ReportConfig = {
+    metrics: ['sent', 'delivered', 'genuineClickRate', 'replyRate', 'bounceRate', 'botClicks'],
+    dimension: 'campaign', range: { preset: '30d' }, compare: true, filters: {},
+  };
+  const pharmacy: ReportConfig = {
+    metrics: ['sent', 'genuineClickRate', 'replyRate', 'unsubscribeRate', 'leads'],
+    dimension: 'week', range: { preset: '90d' }, compare: true, filters: { tag: 'pharmacy' },
+  };
+  for (const slug of ['gempro', 'aivaco']) {
+    const orgId = orgIds[slug]!;
+    await withTenant(db, { userId: adminId, groupId, orgIds: [orgId] }, async (tx) => {
+      const weekly = await createSavedReport(tx, { groupId, orgId, name: 'Campaign performance', description: 'Every campaign, genuine engagement only.', config: byCampaign, userId: adminId });
+      await createSavedReport(tx, { groupId, orgId, name: 'Pharmacy contacts by week', description: 'How the pharmacy segment engages over time.', config: pharmacy, userId: adminId });
+      if (slug === 'aivaco') {
+        await createSchedule(tx, { orgId, reportId: weekly, userId: adminId, frequency: 'weekly', weekday: 1, monthDay: 1, hour: 8,
+          timezone: 'Europe/London', recipients: [adminId, bizUserId], active: true }, now);
+      }
+    });
+  }
+  await withTenant(db, { userId: adminId, groupId, orgIds: Object.values(orgIds) }, (tx) => createSavedReport(tx, {
+    groupId, orgId: null, name: 'Businesses side by side', description: 'Group KPIs per business.',
+    config: { metrics: ['sent', 'genuineClickRate', 'replyRate', 'complaintRate', 'leads', 'won'], dimension: 'business', range: { preset: '30d' }, compare: true, filters: {} },
+    userId: adminId,
+  }));
 }

@@ -1,14 +1,18 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { indexSteps, parseSteps0, STEP_TEXT, stepTitle } from '@signal/db/workflow-graph';
 import { BizDot, Card, Empty, Icon } from '@/components/ui';
 import { can } from '@/lib/auth/permissions';
+import { contactWorkflows } from '@/lib/custom-workflows';
 import { getLead, listOwners, STATUS_LABEL, type Activity } from '@/lib/leads';
 import { ago, FORBIDDEN, fmtWhen, UUID } from '@/lib/org';
 import { loadDataScope } from '@/lib/scope';
 import { addNoteAction, reassignLeadAction, setLeadStatusAction } from '../actions';
+import { completeTaskAction, unenrollAction } from '../../workflows/custom-actions';
 
 const BASIS: Record<string, string> = { consent: 'Consent', legitimate_interests: 'Legitimate interests', contract: 'Contract', soft_opt_in: 'Soft opt-in' };
-const DONE: Record<string, string> = { status: 'Status updated.', owner: 'Owner changed. They have been emailed.', note: 'Note added.' };
+const DONE: Record<string, string> = { status: 'Status updated.', owner: 'Owner changed. They have been emailed.', note: 'Note added.', task: 'Task marked as done.', unenroll: 'Removed from the workflow.' };
+const WF_STATUS: Record<string, [string, string]> = { active: ['In workflow', 'ok'], completed: ['Completed', ''], goal_met: ['Goal met', 'ok'], exited: ['Left', ''], failed: ['Failed', 'fail'] };
 
 function describe(a: Activity): { text: string; tone: 'good' | 'bad' | 'info' | '' } {
   const d = a.detail as Record<string, string | number | boolean | string[] | null>;
@@ -22,8 +26,8 @@ function describe(a: Activity): { text: string; tone: 'good' | 'bad' | 'info' | 
     case 'assigned': return { text: `Assigned to ${d.owner} · ${d.reason}`, tone: 'info' };
     case 'status': return { text: `Status: ${STATUS_LABEL[d.from as keyof typeof STATUS_LABEL] ?? d.from} → ${STATUS_LABEL[d.to as keyof typeof STATUS_LABEL] ?? d.to}`, tone: 'info' };
     case 'note': return { text: String(d.text ?? ''), tone: '' };
-    case 'notified': return { text: `Emailed ${d.to} about this lead`, tone: '' };
-    case 'followup_sent': return { text: `Automatic follow-up sent: ${d.subject ?? ''}`, tone: 'info' };
+    case 'notified': return { text: `Emailed ${d.to} about this lead${d.workflow ? ` (workflow "${d.workflow}")` : ''}`, tone: '' };
+    case 'followup_sent': return { text: d.workflow ? `Workflow email sent (${d.workflow}): ${d.subject ?? ''}` : `Automatic follow-up sent: ${d.subject ?? ''}`, tone: 'info' };
     case 'unsubscribed': return { text: 'Unsubscribed. No more marketing email will be sent.', tone: 'bad' };
     case 'bounce': return { text: 'Email bounced', tone: 'bad' };
     default: return { text: a.kind, tone: '' };
@@ -43,6 +47,8 @@ export default async function LeadPage({ params, searchParams }: { params: Promi
   const data = await getLead(s.ctx, id);
   if (!data) notFound();
   const { lead: l, activities, emails, waiting } = data;
+  const wf = await contactWorkflows(s.ctx, org.id, l.contact_id);
+  const manageWf = can(s.actor, org.id, 'manage');
   const owners = (await listOwners(s.ctx, org.id)).filter((o) => o.active || o.id === l.owner_id);
   const name = [l.first_name, l.last_name].filter(Boolean).join(' ') || l.email;
   const hot = l.score >= l.hot_threshold;
@@ -145,6 +151,45 @@ export default async function LeadPage({ params, searchParams }: { params: Promi
               </tbody></table>
             ) : <div className="card-b faint">None yet.</div>}
           </Card>
+          {(wf.enrollments.length > 0 || wf.tasks.length > 0) && (
+            <Card title="Workflows" sub="Custom workflows this person is in or has been through." pad={false}>
+              {wf.enrollments.map((e) => {
+                const [label, tone] = WF_STATUS[e.status] ?? [e.status, ''];
+                const st = e.currentStep ? indexSteps(parseSteps0(e.steps).steps).get(e.currentStep)?.step : null;
+                return (
+                  <div key={e.enrollmentId} className="wf" style={{ gridTemplateColumns: '1fr auto' }}>
+                    <h4><Link href={`/b/${biz}/workflows/${e.workflowId}`}>{e.name}</Link>{e.folder && <span className="tag">{e.folder}</span>}<span className={`pill ${tone}`}>{label}</span></h4>
+                    <div style={{ gridRow: 'span 2' }}>
+                      {manageWf && e.status === 'active' && (
+                        <form action={unenrollAction}><input type="hidden" name="biz" value={biz} /><input type="hidden" name="workflow" value={e.workflowId} />
+                          <input type="hidden" name="enrollment" value={e.enrollmentId} /><input type="hidden" name="back" value={`/b/${biz}/leads/${l.id}?done=unenroll`} />
+                          <button className="btn" type="submit">Unenroll</button></form>
+                      )}
+                    </div>
+                    <p className="faint" style={{ fontSize: 12 }}>
+                      {e.status === 'active'
+                        ? <>Now: {st ? `${STEP_TEXT[st.type].label}${stepTitle(st) !== STEP_TEXT[st.type].label ? ` · ${stepTitle(st)}` : ''}` : 'starting'} · next {new Date(e.nextRunAt).getTime() <= Date.now() ? 'now' : fmtWhen(e.nextRunAt)}</>
+                        : e.exitReason ?? 'Reached the end'} · enrolled {ago(e.enrolledAt)}
+                    </p>
+                  </div>
+                );
+              })}
+              {wf.tasks.length > 0 && (
+                <div className="card-b">
+                  <div className="sec-t">Tasks</div>
+                  <ul className="steps">{wf.tasks.map((t) => (
+                    <li key={t.id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span style={{ textDecoration: t.status === 'done' ? 'line-through' : undefined }}><b>{t.title}</b></span>
+                      <span className="faint" style={{ fontSize: 12 }}>{t.owner ?? 'No owner'} · due {fmtWhen(t.due_at)}{t.workflow ? ` · ${t.workflow}` : ''}</span>
+                      {t.status === 'open'
+                        ? <form action={completeTaskAction} style={{ marginLeft: 'auto' }}><input type="hidden" name="biz" value={biz} /><input type="hidden" name="lead" value={l.id} /><input type="hidden" name="task" value={t.id} /><button className="btn" type="submit"><Icon n="check" s={13} />Done</button></form>
+                        : <span className="pill ok" style={{ marginLeft: 'auto' }}>Done</span>}
+                    </li>
+                  ))}</ul>
+                </div>
+              )}
+            </Card>
+          )}
           {waiting.length > 0 && (
             <Card title="Waiting automations">
               <ul className="steps">{waiting.map((w, i) => <li key={i}><b>{w.name}</b> · checks {fmtWhen(w.due_at)}</li>)}</ul>

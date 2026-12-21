@@ -40,6 +40,13 @@ export const organizations = pgTable('organizations', {
   /** 0009: every member must use two-factor login to open this business. */
   requireMfa: boolean('require_mfa').notNull().default(false),
   createdAt: ts('created_at').notNull().defaultNow(),
+  /** 0012: who created it in the app (null for seeded/legacy businesses). */
+  createdBy: uuid('created_by'),
+  /** 0012: archived businesses do not send and are hidden from switchers; their data is kept. */
+  archivedAt: ts('archived_at'),
+  archivedBy: uuid('archived_by'),
+  onboardingCompletedAt: ts('onboarding_completed_at'),
+  workflowsReviewedAt: ts('workflows_reviewed_at'),
 });
 
 export type GroupRole = 'group_admin' | 'group_analyst';
@@ -217,6 +224,43 @@ export const deliverabilitySettings = pgTable('deliverability_settings', {
   updatedAt: ts('updated_at').notNull().defaultNow(),
 });
 
+/** Company profile per business (0012). The default time zone is deliverabilitySettings.timezone. */
+export const businessProfiles = pgTable('business_profiles', {
+  organizationId: uuid('organization_id').primaryKey(),
+  initials: text('initials'),
+  logo: bytea('logo'),
+  logoType: text('logo_type').$type<'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'>(),
+  logoUpdatedAt: ts('logo_updated_at'),
+  website: text('website'),
+  industry: text('industry'),
+  description: text('description'),
+  employeeRange: text('employee_range'),
+  foundedYear: integer('founded_year'),
+  phone: text('phone'),
+  linkedinUrl: text('linkedin_url'),
+  currency: text('currency').notNull().default('GBP'),
+  country: text('country').notNull().default('GB'),
+  legalName: text('legal_name'),
+  companyNumber: text('company_number'),
+  addressLine1: text('address_line1'),
+  addressLine2: text('address_line2'),
+  city: text('city'),
+  region: text('region'),
+  postalCode: text('postal_code'),
+  senderName: text('sender_name'),
+  replyTo: text('reply_to'),
+  signature: text('signature'),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+  updatedBy: uuid('updated_by'),
+});
+
+/** Old slug -> business, so links keep working after a slug change (0012). */
+export const businessSlugRedirects = pgTable('business_slug_redirects', {
+  oldSlug: text('old_slug').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  createdAt: ts('created_at').notNull().defaultNow(),
+});
+
 export const templates = pgTable('templates', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: uuid('organization_id').notNull(),
@@ -258,7 +302,10 @@ export const campaigns = pgTable('campaigns', {
 export const links = pgTable('links', {
   id: uuid('id').primaryKey().defaultRandom(),
   organizationId: uuid('organization_id').notNull(),
-  campaignId: uuid('campaign_id').notNull(),
+  /** Null for links of custom workflow emails (0010), which belong to customWorkflowId instead. */
+  campaignId: uuid('campaign_id'),
+  customWorkflowId: uuid('custom_workflow_id'),
+  wfStepId: text('wf_step_id'),
   url: text('url').notNull(),
   label: text('label').notNull(),
   isHoneypot: boolean('is_honeypot').notNull().default(false),
@@ -514,3 +561,48 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   deliveredAt: ts('delivered_at'),
   createdAt: ts('created_at').notNull().defaultNow(),
 });
+
+// ───────────────────────── 0011: analytics & reports ─────────────────────────
+
+export const savedReports = pgTable('saved_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  groupId: uuid('group_id').notNull(),
+  /** null = group-level report (group admins and analysts only). */
+  organizationId: uuid('organization_id'),
+  name: text('name').notNull(),
+  description: text('description'),
+  config: jsonb('config').$type<Record<string, unknown>>().notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+export const reportSchedules = pgTable('report_schedules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  organizationId: uuid('organization_id').notNull(),
+  reportId: uuid('report_id').notNull(),
+  frequency: text('frequency').$type<'weekly' | 'monthly'>().notNull(),
+  weekday: smallint('weekday').notNull().default(1),
+  monthDay: smallint('month_day').notNull().default(1),
+  hour: smallint('hour').notNull().default(8),
+  timezone: text('timezone').notNull().default('Europe/London'),
+  recipients: uuid('recipients').array().notNull(),
+  active: boolean('active').notNull().default(true),
+  nextRunAt: ts('next_run_at').notNull(),
+  lastRunAt: ts('last_run_at'),
+  lastPeriod: text('last_period'),
+  lastError: text('last_error'),
+  createdBy: uuid('created_by'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+/** Indexes added by migrations/0011_reports.sql (justified there; test/reports.test.ts checks both agree). */
+export const REPORT_INDEXES = [
+  { table: 'messages', name: 'messages_org_created_idx' },
+  { table: 'leads', name: 'leads_org_created_idx' },
+  { table: 'leads', name: 'leads_org_assigned_idx' },
+  { table: 'lead_activities', name: 'lead_activities_org_kind_at_idx' },
+  { table: 'inbound_events', name: 'inbound_org_type_time_idx' },
+  { table: 'workflow_enrollments', name: 'workflow_enrollments_org_created_idx' },
+] as const;

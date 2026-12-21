@@ -1,5 +1,5 @@
 import {
-  cancelEnrollmentsForContact, checkEligibility, completeFinishedCampaigns, deferOutsideSendWindow, emailHash, enrollAfterSend, rebuildCampaignRollups, remindIdleLeads,
+  cancelEnrollmentsForContact, checkEligibility, completeFinishedCampaigns, deferOutsideSendWindow, emailHash, enrollAfterSend, formatPostalAddress, rebuildCampaignRollups, remindIdleLeads,
   rowsOf, runDueEnrollments, withTenant, type CrmEnv, type Db, type TenantContext, type Tx,
 } from '@signal/db';
 import { CURRENT_RULESET, signToken } from '@signal/engagement';
@@ -56,10 +56,14 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
       FROM messages m
       LEFT JOIN campaigns cp ON cp.organization_id = m.organization_id AND cp.id = m.campaign_id
       LEFT JOIN mailboxes mb ON mb.organization_id = m.organization_id AND mb.id = m.mailbox_id
+      LEFT JOIN custom_workflows cw ON cw.organization_id = m.organization_id AND cw.id = m.custom_workflow_id
       WHERE m.organization_id = ${orgId} AND m.status = 'queued'
         AND (m.scheduled_for IS NULL OR m.scheduled_for <= ${now})
         AND (m.campaign_id IS NULL OR cp.status = 'sending')
         AND (mb.status IS DISTINCT FROM 'paused')   -- paused (or auto-paused) mailbox: wait, do not block
+        -- archived business: nothing is sent; its queue waits (archiving already paused its campaigns)
+        AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = m.organization_id AND o.archived_at IS NOT NULL)
+        AND (cw.status IS DISTINCT FROM 'paused')   -- paused custom workflow: its emails wait
       ORDER BY COALESCE(m.scheduled_for, m.created_at), m.id
       LIMIT ${env.batch}
       FOR UPDATE OF m SKIP LOCKED`));
@@ -74,6 +78,8 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
       if (!ok.ok) {
         if (ok.reason === 'daily_limit_reached') { gate.close(mb); stats.deferred++; continue; }
         if (ok.reason === 'campaign_not_active' && ok.detail === 'paused') { stats.deferred++; continue; }
+        if (ok.reason === 'business_archived') { stats.deferred++; continue; }
+        if (ok.reason === 'workflow_not_active' && ok.detail === 'paused') { stats.deferred++; continue; }
         await tx.execute(sql`
           UPDATE messages SET status = 'blocked', blocked_reason = ${ok.detail ? `${ok.reason}: ${ok.detail}` : ok.reason}
           WHERE id = ${r.id}`);
@@ -100,34 +106,45 @@ export async function dispatchOrg(db: Db, orgId: string, env: DispatchEnv, now =
 }
 
 interface MsgRow {
-  id: string; kind: 'campaign' | 'followup'; message_id_header: string; attempts: number; followup_text: string | null;
+  id: string; kind: 'campaign' | 'followup' | 'workflow'; message_id_header: string; attempts: number; followup_text: string | null;
   contact_id: string; email: string; first_name: string | null; last_name: string | null; company: string | null;
   t_subject: string | null; t_format: 'multipart' | 'text' | 'html' | null; t_text: string | null; t_html: string | null;
   mb_address: string; mb_name: string; smtp_ref: string | null; campaign_id: string | null;
   parent_subject: string | null; parent_header: string | null; open_on: boolean;
+  legal_name: string | null; address_line1: string | null; address_line2: string | null; city: string | null;
+  region: string | null; postal_code: string | null; country: string | null;
+  custom_workflow_id: string | null; wf_step_id: string | null; wf_subject: string | null; workflow_name: string | null;
 }
 
 async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEnv, token: string): Promise<'sent' | 'blocked' | 'failed' | 'deferred'> {
   const loaded = await withTenant(db, system(orgId), async (tx) => {
     const [m] = rowsOf<MsgRow>(await tx.execute(sql`
       SELECT m.id, m.kind, m.message_id_header, m.attempts, m.followup_text, m.contact_id, m.campaign_id,
+             m.custom_workflow_id, m.wf_step_id, m.wf_subject, cw.name AS workflow_name,
              c.email, c.first_name, c.last_name, c.company,
              COALESCE(cp.subject_variants[m.ab_variant + 1], t.subject) AS t_subject, t.format AS t_format, t.text_body AS t_text, t.html_body AS t_html,
              mb.address AS mb_address, mb.display_name AS mb_name, mb.smtp_ref,
-             p.subject AS parent_subject, p.message_id_header AS parent_header, o.open_tracking_enabled AS open_on
+             p.subject AS parent_subject, p.message_id_header AS parent_header, o.open_tracking_enabled AS open_on,
+             bp.legal_name, bp.address_line1, bp.address_line2, bp.city, bp.region, bp.postal_code, bp.country
       FROM messages m
       JOIN contacts c ON c.organization_id = m.organization_id AND c.id = m.contact_id
       JOIN mailboxes mb ON mb.organization_id = m.organization_id AND mb.id = m.mailbox_id
       JOIN organizations o ON o.id = m.organization_id
+      LEFT JOIN business_profiles bp ON bp.organization_id = m.organization_id
       LEFT JOIN campaigns cp ON cp.organization_id = m.organization_id AND cp.id = m.campaign_id
-      LEFT JOIN templates t ON t.organization_id = cp.organization_id AND t.id = cp.template_id
+      -- Campaign emails use the campaign's template; workflow emails their own template (or none).
+      LEFT JOIN templates t ON t.organization_id = m.organization_id AND t.id = COALESCE(m.template_id, cp.template_id)
+      LEFT JOIN custom_workflows cw ON cw.organization_id = m.organization_id AND cw.id = m.custom_workflow_id
       LEFT JOIN messages p ON p.organization_id = m.organization_id AND p.id = m.parent_message_id
       WHERE m.organization_id = ${orgId} AND m.id = ${messageId} AND m.status = 'dispatching' AND m.claim_token = ${token}`));
     if (!m) return null;
     // Committed before the mail server is contacted: from here on a crash means 'unknown', not a resend.
     if (!(await markHandedOff(tx, orgId, m.id, token))) return null;
-    const links = rowsOf<{ id: string; url: string; is_honeypot: boolean }>(await tx.execute(sql`
-      SELECT id, url, is_honeypot FROM links WHERE organization_id = ${orgId} AND campaign_id = ${m.campaign_id}`));
+    // Campaign emails: the campaign's links. Workflow emails: the step's links plus the workflow's bot trap.
+    const links = rowsOf<{ id: string; url: string; is_honeypot: boolean }>(await tx.execute(m.custom_workflow_id
+      ? sql`SELECT id, url, is_honeypot FROM links WHERE organization_id = ${orgId} AND custom_workflow_id = ${m.custom_workflow_id}
+              AND (wf_step_id = ${m.wf_step_id} OR is_honeypot)`
+      : sql`SELECT id, url, is_honeypot FROM links WHERE organization_id = ${orgId} AND campaign_id = ${m.campaign_id}`));
     return { m, links: links.map((l): RenderLink => ({ id: l.id, url: l.url, isHoneypot: l.is_honeypot })) };
   });
   if (!loaded) return 'deferred';
@@ -136,17 +153,24 @@ async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEn
   const track = env.trackOrigin.replace(/\/$/, '');
   const tok = (k: 'c' | 'o' | 'u', l?: string) => signToken({ o: orgId, m: m.id, ...(l ? { l } : {}), k }, env.secret);
   const isFollowup = m.kind === 'followup';
+  // A workflow email written in the step (no template): plain text, sent with an HTML copy like follow-ups.
+  const wfText = m.kind === 'workflow' && m.wf_subject !== null;
   const rendered = renderEmail({
-    subject: isFollowup ? replySubject(m.parent_subject ?? m.t_subject ?? '') : (m.t_subject ?? ''),
-    format: isFollowup ? 'multipart' : (m.t_format ?? 'multipart'),
-    text: isFollowup ? m.followup_text : m.t_text,
-    html: isFollowup ? null : m.t_html,
+    subject: isFollowup ? replySubject(m.parent_subject ?? m.t_subject ?? '') : wfText ? m.wf_subject! : (m.t_subject ?? ''),
+    format: isFollowup || wfText ? 'multipart' : (m.t_format ?? 'multipart'),
+    text: isFollowup || wfText ? m.followup_text : m.t_text,
+    html: isFollowup || wfText ? null : m.t_html,
     contact: { email: m.email, first_name: m.first_name, last_name: m.last_name, company: m.company },
     senderName: m.mb_name,
     links,
     clickUrl: (l) => `${track}/c/${tok('c', l)}`,
     unsubscribeUrl: `${track}/u/${tok('u')}`,
     openPixelUrl: m.open_on ? `${track}/o/${tok('o')}.gif` : null,
+    // Sender identification (legal name and postal address) from the business profile.
+    footerAddress: formatPostalAddress({
+      legalName: m.legal_name, addressLine1: m.address_line1, addressLine2: m.address_line2, city: m.city,
+      region: m.region, postalCode: m.postal_code, country: m.country ?? 'GB',
+    }),
   });
 
   const result = env.mailer.allowed(m.email)
@@ -166,10 +190,11 @@ async function sendOne(db: Db, orgId: string, messageId: string, env: DispatchEn
         UPDATE messages SET status = 'accepted', accepted_at = ${at}, sent_via = ${result.via}, subject = ${rendered.subject}, last_error = NULL
         WHERE id = ${m.id}`);
       await enrollAfterSend(tx, orgId, m.id, at);
-      if (isFollowup) {
+      if (isFollowup || m.kind === 'workflow') {
+        const detail = { messageId: m.id, subject: rendered.subject, ...(m.workflow_name ? { workflow: m.workflow_name } : {}) };
         await tx.execute(sql`
           INSERT INTO lead_activities (organization_id, lead_id, kind, detail)
-          SELECT ${orgId}, l.id, 'followup_sent', ${JSON.stringify({ messageId: m.id, subject: rendered.subject })}::jsonb
+          SELECT ${orgId}, l.id, 'followup_sent', ${JSON.stringify(detail)}::jsonb
           FROM leads l WHERE l.organization_id = ${orgId} AND l.contact_id = ${m.contact_id}`);
       }
       return 'sent';
@@ -227,7 +252,7 @@ export async function sendNotifications(db: Db, orgId: string, env: DispatchEnv,
                (SELECT address FROM mailboxes WHERE organization_id = n.organization_id AND status = 'active' ORDER BY created_at LIMIT 1) AS from_addr,
                (SELECT smtp_ref FROM mailboxes WHERE organization_id = n.organization_id AND status = 'active' ORDER BY created_at LIMIT 1) AS smtp_ref
         FROM notifications n JOIN organizations o ON o.id = n.organization_id
-        WHERE n.organization_id = ${orgId} AND n.status = 'queued'
+        WHERE n.organization_id = ${orgId} AND n.status = 'queued' AND o.archived_at IS NULL
         ORDER BY n.created_at LIMIT 1 FOR UPDATE OF n SKIP LOCKED`));
       if (!row) return null;
       if (!env.mailer.allowed(row.to_email)) {
@@ -258,8 +283,11 @@ export async function sendNotifications(db: Db, orgId: string, env: DispatchEnv,
 /** Timed workflows, owner reminders and campaign completion for one business. */
 export async function runAutomations(db: Db, orgId: string, crm: CrmEnv) {
   return withTenant(db, system(orgId), async (tx) => {
-    const wf = await runDueEnrollments(tx, orgId, CURRENT_RULESET.version);
-    const reminded = await remindIdleLeads(tx, orgId, crm);
+    // Archived businesses send nothing: no timed follow-ups and no owner reminders (reports still update).
+    const [o] = rowsOf<{ archived: boolean }>(await tx.execute(sql`SELECT archived_at IS NOT NULL AS archived FROM organizations WHERE id = ${orgId}`));
+    const active = !o?.archived;
+    const wf = active ? await runDueEnrollments(tx, orgId, CURRENT_RULESET.version) : { queued: 0, skipped: 0 };
+    const reminded = active ? await remindIdleLeads(tx, orgId, crm) : 0;
     const completed = await completeFinishedCampaigns(tx, orgId);
     // Keep campaign reports current: rebuild the summary rows of campaigns that are still live,
     // finished recently, or had tracking activity in the last two days.

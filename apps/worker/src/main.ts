@@ -1,6 +1,7 @@
 import { createDb, createLogger, webhookAllowPrivate, type CrmEnv } from '@signal/db';
 import { dnsEnvFrom, refreshDns, runSafety } from './deliverability';
 import { dispatchOrg, runAutomations, sendNotifications, type DispatchEnv } from './dispatch';
+import { runCustomWorkflows } from './custom-workflows';
 import { pollImap } from './imap';
 import {
   ensurePartitions, listOrgIds, processOutboxInline, relayOutbox, runClassify, runRollup, runUnsubscribed,
@@ -8,6 +9,7 @@ import {
 } from './jobs';
 import { startHealthServer, type WorkerHealthState } from './health';
 import { createMailer } from './mailer';
+import { runReportSchedules } from './reports';
 import { envInt } from './schedule';
 import { deliverWebhooks } from './webhooks';
 
@@ -149,6 +151,13 @@ const timers = [
   every('alerts', 10_000, () => forEachOrg((o) => sendNotifications(db, o, dispatchEnv))),
   every('webhooks', 5_000, () => forEachOrg((o) => deliverWebhooks(db, o, { allowPrivate: webhookAllowPrivate(env) }))),
   every('workflows', 60_000, () => forEachOrg((o) => runAutomations(db, o, crm))),
+  // Custom (multi-step) workflows: events, audience triggers, goals and due steps.
+  every('custom-workflows', envInt(env.CUSTOM_WORKFLOW_INTERVAL_SECONDS, 15, 5, 3600) * 1000, () => forEachOrg(async (o) => {
+    const r = await runCustomWorkflows(db, o, { appOrigin: crm.appOrigin, trackOrigin: TRACK_ORIGIN });
+    if (r.enrolled || r.steps.steps || r.goalMet || r.steps.failed) {
+      log.info('custom workflows', { org: o.slice(0, 8), events: r.events, enrolled: r.enrolled, steps: r.steps.steps, emails: r.steps.emails, goalMet: r.goalMet, failed: r.steps.failed });
+    }
+  })),
   every('sweep', 5 * 60_000, async () => enqueue(await sweepUnclassified(db, 120_000, 500, crm))),
   every('partitions', 6 * 3600_000, () => ensurePartitions(db)),
   // Deliverability: auto-pause on bounce/complaint/unsubscribe limits, A/B winners, DNS health.
@@ -157,6 +166,7 @@ const timers = [
     if (r.campaignsPaused || r.mailboxesPaused) log.warn('auto-paused sending', { campaigns: r.campaignsPaused, mailboxes: r.mailboxesPaused });
   })),
   every('dns', 3600_000, () => forEachOrg((o) => refreshDns(db, o, dnsEnv))),
+  every('reports', 5 * 60_000, () => forEachOrg((o) => runReportSchedules(db, o, crm.appOrigin))),
   every('retention', 24 * 3600_000, () => scrubNetworkData(db)),
   ...(IMAP_URL ? [every('replies', 120_000, () => pollImap(db, { url: IMAP_URL }, crm, (m) => log.info(m)))] : []),
 ];

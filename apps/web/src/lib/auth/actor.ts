@@ -11,6 +11,11 @@ export interface BusinessRef {
   slug: string;
   name: string;
   color: string;
+  /** Archived: no sending, hidden from switchers; group admins still see it in Businesses. */
+  archived?: boolean;
+  /** Brand mark: 1-3 initials, and a cache key for the uploaded logo (null = no logo). */
+  initials?: string | null;
+  logoVersion?: string | null;
 }
 
 export interface Actor {
@@ -46,7 +51,11 @@ export const getActorForMfaSetup = cache(async (): Promise<Actor | null> => {
     .limit(1);
   if (!u) return null;
   const [ids] = rowsOf<{ ids: string[] | string }>(await db().execute(sql`SELECT auth_org_ids(${u.id}) AS ids`));
-  const directory = rowsOf<BusinessRef>(await db().execute(sql`SELECT * FROM group_directory(${u.id})`));
+  const directory = rowsOf<{ id: string; slug: string; name: string; color: string; archived: boolean | null; initials: string | null; logo_version: string | null }>(
+    await db().execute(sql`SELECT * FROM group_directory(${u.id})`),
+  ).map((b): BusinessRef => ({
+    id: b.id, slug: b.slug, name: b.name, color: b.color, archived: !!b.archived, initials: b.initials, logoVersion: b.logo_version,
+  }));
   const ms = await db().select().from(memberships).where(and(eq(memberships.userId, u.id), isNull(memberships.deactivatedAt)));
   const [req] = rowsOf<{ r: boolean }>(await db().execute(sql`SELECT auth_mfa_required(${u.id}) AS r`));
   return {
