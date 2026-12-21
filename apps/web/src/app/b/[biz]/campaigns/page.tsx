@@ -31,9 +31,9 @@ export default async function CampaignsPage({ params, searchParams }: {
         {CAMPAIGN_STATUSES.map((st) => (
           <Link key={st} role="tab" aria-selected={status === st} className={`chip ${status === st ? 'on' : ''}`} href={qs({ status: st })} style={{ textTransform: 'capitalize' }}>{st}</Link>
         ))}
-        <form method="get" style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+        <form method="get" className="list-search">
           {status && <input type="hidden" name="status" value={status} />}
-          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Campaign name" aria-label="Search campaigns" style={{ width: 220 }} />
+          <input className="input" name="q" defaultValue={q ?? ''} placeholder="Campaign name" aria-label="Search campaigns" />
           <button className="btn" type="submit"><Icon n="search" s={14} />Search</button>
         </form>
       </div>

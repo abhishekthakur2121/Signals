@@ -122,22 +122,24 @@ export default async function DeliverabilityPage({ params, searchParams }: { par
 
       <Card title="Alerts" sub="Open problems, most serious first. Acknowledge once dealt with." pad={false}>
         {d.alerts.length ? (
-          <div className="scroll-x"><table className="t"><tbody>
+          <div>
             {d.alerts.map((a) => (
-              <tr key={a.id}>
-                <td style={{ width: 90 }}><span className={`pill ${SEV[a.severity] ?? ''}`} style={{ textTransform: 'capitalize' }}>{a.severity}</span></td>
-                <td style={{ whiteSpace: 'normal', padding: '8px 12px' }}>
+              <div key={a.id} className="alert-row">
+                <span className={`pill ${SEV[a.severity] ?? ''}`} style={{ textTransform: 'capitalize' }}>{a.severity}</span>
+                <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 500 }}>{a.title}</div>
                   <div className="faint" style={{ fontSize: 12 }}>{a.target}</div>
-                  <div style={{ fontSize: 12, marginTop: 2 }}>{a.action}</div>
-                </td>
-                <td className="faint" style={{ width: 90 }}>{ago(a.createdAt)}</td>
-                <td className="r" style={{ width: 130 }}>{manage && (
-                  <form action={acknowledgeAlertAction}>{hidden}<input type="hidden" name="alert" value={a.id} /><button className="btn" type="submit">Acknowledge</button></form>
-                )}</td>
-              </tr>
+                  <div className="alert-act">{a.action}</div>
+                </div>
+                <div className="alert-side">
+                  <span className="faint" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{ago(a.createdAt)}</span>
+                  {manage && (
+                    <form action={acknowledgeAlertAction}>{hidden}<input type="hidden" name="alert" value={a.id} /><button className="btn" type="submit">Acknowledge</button></form>
+                  )}
+                </div>
+              </div>
             ))}
-          </tbody></table></div>
+          </div>
         ) : <Empty icon="check" title="No open alerts" body="Auto-pauses and failing DNS checks appear here." />}
       </Card>
 
