@@ -56,21 +56,25 @@ export default async function MailboxesPage({ params, searchParams }: { params: 
       {domains.length ? domains.map((d) => (
         <Card key={d.id} title={d.domain} pad={false}
           right={<span style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>SPF <StatusPill s={d.spf} /> DKIM <StatusPill s={d.dkim} /> DMARC <StatusPill s={d.dmarc} /></span>}
-          sub={d.checkedAt ? `DNS checked ${ago(d.checkedAt)}` : 'DNS not checked yet. Set up SPF, DKIM and DMARC with your email provider before sending at volume.'}>
+          sub={<>{d.checkedAt ? `DNS checked ${ago(d.checkedAt)}. ` : 'DNS not checked yet. Set up SPF, DKIM and DMARC with your email provider before sending at volume. '}
+            <Link href={`/b/${biz}/deliverability`}>Details, fixes and warm-up</Link></>}>
           {d.mailboxes.length ? (
             <div className="scroll-x"><table className="t">
-              <thead><tr><th>Mailbox</th><th>Status</th><th>Sends through</th><th className="r">Sent today</th><th>Daily limit & SMTP setting</th><th>Last sent</th><th /></tr></thead>
+              <thead><tr><th>Mailbox</th><th>Status</th><th>Sends through</th><th className="r">Sent today / today&apos;s limit</th><th>Daily limit & SMTP setting</th><th>Last sent</th><th /></tr></thead>
               <tbody>{d.mailboxes.map((m) => {
                 const ref = m.smtpRef ?? 'SMTP_URL';
                 return (
                   <tr key={m.id}>
                     <td><div style={{ fontWeight: 500 }}>{m.displayName}</div><div className="faint" style={{ fontSize: 11.5 }}>{m.address}</div></td>
-                    <td><span className={`pill ${STATUS_PILL[m.status] ?? ''}`} style={{ textTransform: 'capitalize' }}>{m.status}</span></td>
+                    <td><span className={`pill ${STATUS_PILL[m.status] ?? ''}`} style={{ textTransform: 'capitalize' }}>{m.status}</span>
+                      {m.pausedReason && <div className="faint" style={{ fontSize: 11, maxWidth: 220, whiteSpace: 'normal' }}>{m.pausedReason}</div>}</td>
                     <td>
                       <code>{m.smtpRef ?? 'SMTP_URL'}</code>{!m.smtpRef && <span className="faint"> (default)</span>}
                       {mode.mode === 'smtp' && !envVarSet(ref) && <div><span className="pill warn" title="Not set on the web server; the worker may still have it">not set here</span></div>}
                     </td>
-                    <td className="r"><b>{fmt(m.sentToday)}</b><span className="faint"> / {fmt(m.dailyLimit)}</span></td>
+                    <td className="r"><b>{fmt(m.sentToday)}</b><span className="faint"> / {fmt(m.limitToday)}</span>
+                      {m.warmupDay !== null && <div className="faint" style={{ fontSize: 11 }} title="Warm-up: today's limit is the lower of the daily limit and the ramp. Change it on the Deliverability page.">
+                        warm-up {m.warmupDay > 0 ? `day ${m.warmupDay}` : 'not started'} · {fmt(m.limitToday)} today</div>}</td>
                     <td>
                       <form action={updateMailboxAction} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         {hidden}<input type="hidden" name="mailbox" value={m.id} />

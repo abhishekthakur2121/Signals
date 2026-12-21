@@ -2,7 +2,8 @@ import { CURRENT_RULESET } from '@signal/engagement';
 import Link from 'next/link';
 import { BusinessTable, OverviewCharts } from '@/components/overview-client';
 import { BizDot, Card, Empty, fmt, Icon, KPI, PairKPI, pct, StatusPill, Tip } from '@/components/ui';
-import { getOverview, type Totals } from '@/lib/queries';
+import { cachedOverview } from '@/lib/cache';
+import type { Totals } from '@/lib/queries';
 import { loadDataScope } from '@/lib/scope';
 
 const KEYS = ['sent', 'delivered', 'hard', 'soft', 'rawOpens', 'humanOpens', 'machineOpens', 'rawClicks', 'human', 'auto',
@@ -13,7 +14,7 @@ export default async function OverviewPage({ params }: { params: Promise<{ biz: 
   const s = await loadDataScope(biz);
   if (!s) return null;
   const { scope, ctx } = s;
-  const data = await getOverview(ctx);
+  const data = await cachedOverview(ctx);
   const cur = scope.kind === 'org' ? scope.org : null;
 
   const T = Object.fromEntries(KEYS.map((k) => [k, data.businesses.reduce((a, b) => a + b[k], 0)])) as Record<(typeof KEYS)[number], number>;

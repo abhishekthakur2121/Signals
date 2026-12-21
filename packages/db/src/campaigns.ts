@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { rowsOf, type Tx } from './tenant';
 
@@ -106,26 +105,24 @@ export async function startCampaign(tx: Tx, a: {
     VALUES (${a.orgId}, ${a.campaignId}, ${`${a.trackOrigin.replace(/\/$/, '')}/hp`}, 'Hidden bot trap', true)`);
 
   const domain = cp.address.split('@')[1] ?? 'signal.invalid';
-  const contacts = rowsOf<{ id: string }>(await tx.execute(sql`
-    SELECT c.id FROM contacts c JOIN organizations o ON o.id = c.organization_id
-    WHERE c.organization_id = ${a.orgId} AND c.status = 'active'
-      AND (${a.tag}::text IS NULL OR ${a.tag} = ANY (c.tags))
-      AND c.recipient_type <> 'unknown' AND c.lawful_basis IS NOT NULL
-      AND (c.recipient_type = 'corporate' OR c.lawful_basis IN ('consent', 'soft_opt_in'))
-      AND NOT EXISTS (SELECT 1 FROM suppressions s WHERE s.email_hash = sha256(convert_to(c.email_normalized, 'UTF8'))
-                        AND (s.organization_id = c.organization_id OR (s.organization_id IS NULL AND s.group_id = o.group_id)))
-    ORDER BY c.created_at`));
-  let queued = 0;
-  for (let i = 0; i < contacts.length; i += 500) {
-    const part = contacts.slice(i, i + 500);
-    for (const c of part) {
-      queued += rowsOf(await tx.execute(sql`
-        INSERT INTO messages (organization_id, campaign_id, contact_id, mailbox_id, idempotency_key, message_id_header, status, kind, scheduled_for)
-        VALUES (${a.orgId}, ${a.campaignId}, ${c.id}, ${cp.mailbox_id}, ${`cp:${a.campaignId}:${c.id}`},
-                ${`<${randomUUID()}@${domain}>`}, 'queued', 'campaign', ${a.startAt ?? null})
-        ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`)).length;
-    }
-  }
+  // One set-based INSERT instead of a round trip per contact (100k contacts: seconds, not minutes).
+  // Message-IDs are random UUIDs generated in the database.
+  const [ins] = rowsOf<{ n: number }>(await tx.execute(sql`
+    WITH ins AS (
+      INSERT INTO messages (organization_id, campaign_id, contact_id, mailbox_id, idempotency_key, message_id_header, status, kind, scheduled_for)
+      SELECT c.organization_id, ${a.campaignId}::uuid, c.id, ${cp.mailbox_id}::uuid, 'cp:' || ${a.campaignId} || ':' || c.id,
+             '<' || gen_random_uuid() || '@' || ${domain} || '>', 'queued', 'campaign', ${a.startAt ?? null}::timestamptz
+      FROM contacts c JOIN organizations o ON o.id = c.organization_id
+      WHERE c.organization_id = ${a.orgId} AND c.status = 'active'
+        AND (${a.tag}::text IS NULL OR ${a.tag} = ANY (c.tags))
+        AND c.recipient_type <> 'unknown' AND c.lawful_basis IS NOT NULL
+        AND (c.recipient_type = 'corporate' OR c.lawful_basis IN ('consent', 'soft_opt_in'))
+        AND NOT EXISTS (SELECT 1 FROM suppressions s WHERE s.email_hash = sha256(convert_to(c.email_normalized, 'UTF8'))
+                          AND (s.organization_id = c.organization_id OR (s.organization_id IS NULL AND s.group_id = o.group_id)))
+      ORDER BY c.created_at
+      ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1)
+    SELECT count(*)::int AS n FROM ins`));
+  const queued = ins?.n ?? 0;
   await tx.execute(sql`UPDATE campaigns SET status = 'sending', started_at = now() WHERE id = ${a.campaignId}`);
   return { queued, links: urls.length };
 }

@@ -7,9 +7,6 @@ import { loadScope } from '@/lib/scope';
 const PLANNED: Record<string, string> = {
   businesses: 'Business settings and onboarding of new businesses.',
   reports: 'Saved reports, PDF export and cross-business comparisons.',
-  deliverability: 'Deliverability dashboard with alerts, bounce and complaint trends, Postmaster data.',
-  settings: 'Users, roles, retention policies and tracking settings per business.',
-  audit: 'Searchable audit log (entries are already being recorded).',
 };
 
 export default async function NotBuilt({ params }: { params: Promise<{ biz: string; section: string }> }) {

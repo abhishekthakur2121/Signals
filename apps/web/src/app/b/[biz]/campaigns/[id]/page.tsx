@@ -7,7 +7,9 @@ import { audit } from '@/lib/audit';
 import { can } from '@/lib/auth/permissions';
 import { clientIp } from '@/lib/auth/request';
 import { db } from '@/lib/db';
-import { getCampaignReport, getRecipientEvents } from '@/lib/queries';
+import { loadCampaignDeliverability } from '@/lib/deliverability';
+import { cachedCampaignReport } from '@/lib/cache';
+import { getRecipientEvents } from '@/lib/queries';
 import { loadDataScope, roleLabel } from '@/lib/scope';
 import { campaignControlAction } from '../actions';
 
@@ -20,7 +22,7 @@ export default async function CampaignReportPage({ params, searchParams }: { par
   if (!UUID.test(id)) notFound();
   const s = await loadDataScope(biz);
   if (!s) return null;
-  const c = await getCampaignReport(s.ctx, id);
+  const c = await cachedCampaignReport(s.ctx, id);
   if (!c) notFound();
   const b = s.actor.directory.find((x) => x.id === c.orgId)!;
   const t = c.totals;
@@ -28,6 +30,7 @@ export default async function CampaignReportPage({ params, searchParams }: { par
   const canRecipients = can(s.actor, c.orgId, 'view_recipients');
   const canExport = can(s.actor, c.orgId, 'export');
   const canManage = can(s.actor, c.orgId, 'manage');
+  const dlv = await loadCampaignDeliverability(s.ctx, c.orgId, c.id);
 
   let recipients = null;
   if (canRecipients) {
@@ -69,6 +72,29 @@ export default async function CampaignReportPage({ params, searchParams }: { par
       </div>
       {sp.done && <div className="banner ok"><Icon n="check" s={14} /><span>{({ started: 'Campaign started. Emails go out in the background at the mailbox pace. In test mode they appear in the Test inbox.', paused: 'Sending paused. Nothing more goes out until you resume.', sending: 'Sending resumed.', cancelled: 'Campaign cancelled. Unsent emails were dropped.' } as Record<string, string>)[sp.done] ?? 'Done.'}</span></div>}
       {sp.error === 'forbidden' && <div className="banner warn"><Icon n="alert" s={14} /><span>Only owners and admins can change a campaign.</span></div>}
+      {c.status === 'paused' && dlv?.pausedReason && <div className="banner warn"><Icon n="shield" s={14} /><span><b>{dlv.pausedReason}.</b> Fix the cause before resuming; after a resume only new sends count towards the limits. See <a href={`/b/${biz}/deliverability`}>Deliverability</a>.</span></div>}
+      {dlv?.sendWindow && <div className="banner"><Icon n="cal" s={14} /><span>Sends only {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, i) => dlv.sendWindow!.days.includes(i)).join(', ')} {dlv.sendWindow.start}–{dlv.sendWindow.end} in each recipient&apos;s time zone.</span></div>}
+      {dlv?.ab && (
+        <Card title="Subject test" pad={false}
+          sub={dlv.ab.testPct == null
+            ? 'Recipients were split evenly between the subject lines.'
+            : dlv.ab.decidedAt
+              ? `Tested on ${dlv.ab.testPct}% of recipients; the winner was sent to the rest. Winner totals include those emails.`
+              : `Testing on ${dlv.ab.testPct}% of recipients. ${fmt(dlv.ab.held)} more get the winner ${dlv.ab.waitHours} h after the test emails have gone out.`}>
+          <div className="scroll-x"><table className="t">
+            <thead><tr><th>Subject</th><th className="r">Sent</th><th className="r">Genuine clicks</th><th className="r">Genuine click rate</th><th className="r">Replies</th></tr></thead>
+            <tbody>{dlv.ab.variants.map((v) => (
+              <tr key={v.variant}>
+                <td style={{ whiteSpace: 'normal' }}><b>{String.fromCharCode(65 + v.variant)}.</b> {v.subject} {v.winner && <span className="pill ok">Winner</span>}</td>
+                <td className="r">{fmt(v.sent)}</td>
+                <td className="r">{fmt(v.genuineClicks)}</td>
+                <td className="r">{pct(v.genuineClicks, v.sent)}</td>
+                <td className="r">{fmt(v.replies)}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        </Card>
+      )}
 
       <div className="card" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))' }}>
         {([['Business', <span key="b" style={{ display: 'flex', gap: 6, alignItems: 'center' }}><BizDot color={b.color} />{b.name}</span>],

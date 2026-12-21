@@ -13,8 +13,12 @@ const ERRORS: Record<string, string> = {
   missing: 'Give the campaign a name and choose a template and a sending mailbox.',
   confirm: 'Tick the box to confirm before starting.',
   track: 'TRACK_ORIGIN is not set, so links cannot be tracked. Set it in apps/web/.env.local (npm run stack does this for you).',
+  variants: 'An A/B test needs at least two different subject lines (or leave them all empty).',
+  ab: 'Auto-winner needs a test portion of 5–90% and a wait of 1–336 hours.',
+  window: 'The send window needs at least one day and an end time after the start time.',
   forbidden: FORBIDDEN,
 };
+const DAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']] as const;
 
 export default async function NewCampaignPage({ params, searchParams }: { params: Promise<{ biz: string }>; searchParams: Promise<{ tag?: string; error?: string }> }) {
   const { biz } = await params;
@@ -98,6 +102,27 @@ export default async function NewCampaignPage({ params, searchParams }: { params
               <option value="" disabled>Choose…</option>
               {active.map((m) => <option key={m.id} value={m.id}>{m.display_name} &lt;{m.address}&gt; · {m.daily_limit}/day</option>)}
             </select></label>
+          <fieldset className="field wide" style={{ border: '1px solid var(--line)', borderRadius: 8, padding: '10px 12px' }}>
+            <legend style={{ fontSize: 12.5, fontWeight: 500, padding: '0 4px' }}>Send window (optional)</legend>
+            <label className="check"><input type="checkbox" name="window_on" /> Only send during these hours in each recipient&apos;s own time zone</label>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginTop: 6 }}>
+              {DAYS.map(([v, l]) => <label key={v} className="check" style={{ alignItems: 'center' }}><input type="checkbox" name="window_days" value={v} defaultChecked={v >= 1 && v <= 5} />{l}</label>)}
+              <input className="input" type="time" name="window_start" defaultValue="09:00" aria-label="Window start" style={{ width: 110 }} />
+              <span className="faint">to</span>
+              <input className="input" type="time" name="window_end" defaultValue="17:00" aria-label="Window end" style={{ width: 110 }} />
+            </div>
+            <small>Contacts without a time zone use the business time zone (set on the <Link href={`/b/${biz}/deliverability`}>Deliverability</Link> page). Emails outside the window wait for the next one.</small>
+          </fieldset>
+          <fieldset className="field wide" style={{ border: '1px solid var(--line)', borderRadius: 8, padding: '10px 12px' }}>
+            <legend style={{ fontSize: 12.5, fontWeight: 500, padding: '0 4px' }}>A/B subject test (optional)</legend>
+            <small>Enter 2–4 subject lines to test instead of the template subject. Recipients are split evenly. Placeholders such as {'{{first_name|there}}'} work.</small>
+            <div className="form-grid" style={{ marginTop: 6 }}>
+              {[1, 2, 3, 4].map((i) => <input key={i} className="input" name={`subject_${i}`} maxLength={250} placeholder={`Subject ${String.fromCharCode(64 + i)}${i > 2 ? ' (optional)' : ''}`} aria-label={`Subject ${String.fromCharCode(64 + i)}`} />)}
+            </div>
+            <label className="check" style={{ marginTop: 8 }}><input type="checkbox" name="ab_auto" /> Pick a winner automatically: test on
+              <input className="input" type="number" name="ab_test_pct" min={5} max={90} defaultValue={20} style={{ width: 70 }} aria-label="Test portion percent" />% of recipients, wait
+              <input className="input" type="number" name="ab_wait_hours" min={1} max={336} defaultValue={4} style={{ width: 70 }} aria-label="Hours to wait" /> hours, then send the rest with the subject that got the best genuine-click rate.</label>
+          </fieldset>
           <div className="field wide">
             <ul className="faint" style={{ margin: '0 0 0 18px', fontSize: 12.5 }}>
               <li>Every link is tracked, and a hidden bot-trap link is added to each email. Clicks on it mark the clicker as a bot.</li>

@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 import { z } from 'zod';
 import { audit } from '@/lib/audit';
 import { getActor } from '@/lib/auth/actor';
+import { startMfaChallenge } from '@/lib/auth/mfa';
 import { verifyPassword } from '@/lib/auth/password';
 import { clientIp, userAgent } from '@/lib/auth/request';
 import { createSession, readSession, revokeSession } from '@/lib/auth/session';
@@ -64,6 +65,13 @@ export async function login(_prev: LoginState, form: FormData): Promise<LoginSta
           metadata: { locked, disabled }, ip }));
     }
     return { error: GENERIC };
+  }
+
+  // Two-factor login: the password was right, but the session is only created after the code.
+  // failed_logins is not reset yet, so wrong codes keep counting towards the account lock.
+  if (user.mfaEnabledAt && user.mfaSecretEnc) {
+    await startMfaChallenge(user.id, ip);
+    redirect('/login/2fa');
   }
 
   // Prevent session fixation: drop any session the browser already carried.
